@@ -1,0 +1,49 @@
+# ---- Local caches & runtime output -------------------------------------------
+# Pre-warmed offline Maven repository (rebuild with scripts/warm-m2.sh)
+m2-repo/
+# Test logs
+logs/
+
+# ---- Build outputs ------------------------------------------------------------
+target/
+build/
+out/
+bin/
+*.jar
+*.war
+*.ear
+*.class
+.gradle/
+
+# ---- Secrets: never commit ----------------------------------------------------
+# kubeconfig / k3s admin config copies
+kubeconfig*
+*.kubeconfig
+k3s.yaml
+.kube/
+# k3s cluster / node join tokens (narrow patterns, so source files like TokenService.java stay tracked)
+token
+node-token
+*.token
+k3s-token*
+# registry / docker credentials
+.docker/
+htpasswd
+*.htpasswd
+registry-auth/
+# env files and keys
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.p12
+*.jks
+*.keystore
+
+# ---- Editors / OS -------------------------------------------------------------
+.idea/
+*.iml
+.vscode/
+*.swp
+.DS_Store
