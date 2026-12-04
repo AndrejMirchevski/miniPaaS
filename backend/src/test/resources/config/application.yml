@@ -1,0 +1,9 @@
+# Test overrides, layered ON TOP of src/main/resources/application.yml (config/ has higher
+# precedence; a root application.yml here would replace the main one instead).
+# In-memory DB and a throwaway data dir, so tests never touch ~/minipaas/data.
+spring:
+  datasource:
+    url: jdbc:h2:mem:minipaas;DB_CLOSE_DELAY=-1
+
+minipaas:
+  data-dir: ${java.io.tmpdir}/minipaas-test-data

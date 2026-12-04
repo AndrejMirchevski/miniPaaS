@@ -3,12 +3,14 @@
 m2-repo/
 # Test logs
 logs/
+# Backend runtime data: H2 database, build logs, build workspaces
+data/
 
 # ---- Build outputs ------------------------------------------------------------
 target/
-build/
-out/
-bin/
+/build/
+/out/
+/bin/
 *.jar
 *.war
 *.ear

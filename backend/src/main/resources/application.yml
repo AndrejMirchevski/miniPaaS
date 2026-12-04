@@ -1,0 +1,27 @@
+server:
+  # Local demo backend without authentication: never listen on the LAN.
+  address: 127.0.0.1
+  port: 8080
+
+spring:
+  application:
+    name: minipaas-backend
+  datasource:
+    # H2 file database: <data-dir>/db/minipaas.mv.db
+    url: jdbc:h2:file:${minipaas.data-dir}/db/minipaas
+    username: sa
+  jpa:
+    hibernate:
+      ddl-auto: update        # MVP; switch to Flyway once the schema settles
+    open-in-view: false
+
+minipaas:
+  home: ${user.home}/minipaas
+  data-dir: ${minipaas.home}/data
+  m2-repo: ${minipaas.home}/m2-repo
+  registry: localhost:5000
+  namespace: minipaas
+  domain: localhost
+  maven-image: maven:3-eclipse-temurin-21
+  build-timeout: 15m
+  deploy-timeout: 3m
