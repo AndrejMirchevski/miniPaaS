@@ -4,6 +4,7 @@ import java.time.Instant;
 
 import dev.minipaas.backend.app.App;
 import dev.minipaas.backend.app.AppStatus;
+import dev.minipaas.backend.build.dto.BuildResponse;
 
 public record AppResponse(
         String name,
@@ -12,10 +13,11 @@ public record AppResponse(
         int port,
         String url,
         AppStatus status,
-        Instant createdAt) {
+        Instant createdAt,
+        BuildResponse lastBuild) {
 
-    public static AppResponse from(App app, String url, AppStatus status) {
+    public static AppResponse from(App app, String url, AppStatus status, BuildResponse lastBuild) {
         return new AppResponse(app.getName(), app.getGitUrl(), app.getSubfolder(), app.getPort(), url, status,
-                app.getCreatedAt());
+                app.getCreatedAt(), lastBuild);
     }
 }

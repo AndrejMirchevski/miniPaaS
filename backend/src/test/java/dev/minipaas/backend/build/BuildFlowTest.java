@@ -1,0 +1,340 @@
+package dev.minipaas.backend.build;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.awaitility.Awaitility.await;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.doAnswer;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.content;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
+
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.time.Duration;
+import java.time.Instant;
+import java.util.List;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.Consumer;
+
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
+import org.springframework.http.MediaType;
+import org.springframework.test.annotation.DirtiesContext;
+import org.springframework.test.context.bean.override.mockito.MockitoBean;
+import org.springframework.test.web.servlet.MockMvc;
+
+import com.jayway.jsonpath.JsonPath;
+
+import dev.minipaas.backend.app.App;
+import dev.minipaas.backend.app.AppRepository;
+import dev.minipaas.backend.build.pipeline.BuildContext;
+import dev.minipaas.backend.build.pipeline.DeployPipeline;
+import dev.minipaas.backend.build.pipeline.PipelineTestAccess;
+import dev.minipaas.backend.build.pipeline.StepFailedException;
+import dev.minipaas.backend.config.MinipaasProperties;
+
+/** Queue, worker and API with the real Spring context; only the pipeline is scripted. */
+@SpringBootTest
+@AutoConfigureMockMvc
+class BuildFlowTest {
+
+    @Autowired
+    MockMvc mvc;
+
+    @Autowired
+    AppRepository apps;
+
+    @Autowired
+    BuildRepository builds;
+
+    @Autowired
+    BuildWorker worker;
+
+    @Autowired
+    MinipaasProperties props;
+
+    @MockitoBean
+    DeployPipeline pipeline;
+
+    interface Script {
+        void run(BuildContext ctx, Consumer<BuildStep> onStep) throws Exception;
+    }
+
+    /** What the fake pipeline does; set per test. Default: a quick successful build. */
+    volatile Script script;
+    final CountDownLatch release = new CountDownLatch(1);
+
+    static final Script SUCCESS = (ctx, onStep) -> {
+        for (BuildStep s : List.of(BuildStep.CLONE, BuildStep.WARM, BuildStep.BUILD, BuildStep.PUSH)) {
+            onStep.accept(s);
+            ctx.info("doing " + s);
+        }
+        PipelineTestAccess.setResult(ctx, "a".repeat(40), "localhost:5000/" + ctx.appName() + ":b" + ctx.buildId());
+    };
+
+    @BeforeEach
+    void setUp() throws Exception {
+        builds.deleteAll();
+        apps.deleteAll();
+        script = SUCCESS;
+        doAnswer(inv -> {
+            script.run(inv.getArgument(0), inv.getArgument(1));
+            return null;
+        }).when(pipeline).run(any(), any());
+        register("demo");
+    }
+
+    @AfterEach
+    void finishBuilds() {
+        release.countDown();
+        await().atMost(Duration.ofSeconds(10)).until(() -> builds.findAll().stream()
+                .noneMatch(b -> b.getStatus().isActive()));
+    }
+
+    private void register(String name) throws Exception {
+        mvc.perform(post("/api/apps").contentType(MediaType.APPLICATION_JSON).content("""
+                {"name": "%s", "gitUrl": "file:///home/andrej/minipaas", "subfolder": "demo-app"}"""
+                .formatted(name))).andExpect(status().isCreated());
+    }
+
+    private long deploy(String app) throws Exception {
+        String body = mvc.perform(post("/api/apps/" + app + "/deploy"))
+                .andExpect(status().isAccepted())
+                .andReturn().getResponse().getContentAsString();
+        return ((Number) JsonPath.read(body, "$.id")).longValue();
+    }
+
+    private BuildStatus statusOf(long id) {
+        return builds.findById(id).orElseThrow().getStatus();
+    }
+
+    private void awaitStatus(long id, BuildStatus expected) {
+        await().atMost(Duration.ofSeconds(10)).until(() -> statusOf(id) == expected);
+    }
+
+    private void blockUntilReleased(Consumer<BuildStep> onStep, BuildStep step) throws InterruptedException {
+        onStep.accept(step);
+        assertThat(release.await(10, TimeUnit.SECONDS)).isTrue();
+    }
+
+    @Test
+    void deployIsAcceptedAndRunsToSuccess() throws Exception {
+        mvc.perform(post("/api/apps/demo/deploy"))
+                .andExpect(status().isAccepted())
+                .andExpect(header().string("Location", org.hamcrest.Matchers.matchesPattern("/api/builds/\\d+")))
+                .andExpect(jsonPath("$.status").value("QUEUED"))
+                .andExpect(jsonPath("$.app").value("demo"))
+                .andExpect(jsonPath("$.subfolder").value("demo-app"));
+        long id = builds.findAll().getFirst().getId();
+        awaitStatus(id, BuildStatus.SUCCEEDED);
+
+        mvc.perform(get("/api/builds/" + id))
+                .andExpect(jsonPath("$.status").value("SUCCEEDED"))
+                .andExpect(jsonPath("$.step").value("PUSH"))
+                .andExpect(jsonPath("$.commitSha").value("a".repeat(40)))
+                .andExpect(jsonPath("$.image").value("localhost:5000/demo:b" + id))
+                .andExpect(jsonPath("$.startedAt").isString())
+                .andExpect(jsonPath("$.finishedAt").isString())
+                .andExpect(jsonPath("$.durationSeconds").isNumber())
+                .andExpect(jsonPath("$.error").doesNotExist());
+        mvc.perform(get("/api/builds/" + id + "/log"))
+                .andExpect(content().contentTypeCompatibleWith(MediaType.TEXT_PLAIN))
+                .andExpect(content().string(org.hamcrest.Matchers.stringContainsInOrder(
+                        "Build " + id + " of 'demo' started", "doing CLONE", "doing PUSH", "SUCCEEDED")));
+        mvc.perform(get("/api/apps/demo"))
+                .andExpect(jsonPath("$.status").value("NOT_DEPLOYED")) // deploying to k3s comes in stage 7
+                .andExpect(jsonPath("$.lastBuild.id").value(id))
+                .andExpect(jsonPath("$.lastBuild.status").value("SUCCEEDED"));
+    }
+
+    @Test
+    void runningBuildShowsItsCurrentStepAndAppIsBuilding() throws Exception {
+        script = (ctx, onStep) -> blockUntilReleased(onStep, BuildStep.WARM);
+        long id = deploy("demo");
+        await().atMost(Duration.ofSeconds(10))
+                .until(() -> builds.findById(id).orElseThrow().getStep() == BuildStep.WARM);
+        mvc.perform(get("/api/builds/" + id))
+                .andExpect(jsonPath("$.status").value("RUNNING"))
+                .andExpect(jsonPath("$.step").value("WARM"));
+        mvc.perform(get("/api/apps")).andExpect(jsonPath("$[0].status").value("BUILDING"));
+        release.countDown();
+        awaitStatus(id, BuildStatus.SUCCEEDED);
+    }
+
+    @Test
+    void buildsRunStrictlyOneAtATimeInOrder() throws Exception {
+        register("second");
+        AtomicInteger running = new AtomicInteger();
+        AtomicInteger maxRunning = new AtomicInteger();
+        List<String> order = new CopyOnWriteArrayList<>();
+        script = (ctx, onStep) -> {
+            maxRunning.accumulateAndGet(running.incrementAndGet(), Math::max);
+            order.add(ctx.appName());
+            try {
+                blockUntilReleased(onStep, BuildStep.CLONE);
+            } finally {
+                running.decrementAndGet();
+            }
+        };
+        long first = deploy("demo");
+        long second = deploy("second");
+        awaitStatus(first, BuildStatus.RUNNING);
+        Thread.sleep(300); // give a (wrongly) parallel worker time to start the second build
+        assertThat(statusOf(second)).isEqualTo(BuildStatus.QUEUED);
+
+        release.countDown();
+        awaitStatus(second, BuildStatus.SUCCEEDED);
+        assertThat(statusOf(first)).isEqualTo(BuildStatus.SUCCEEDED);
+        assertThat(maxRunning.get()).isEqualTo(1);
+        assertThat(order).containsExactly("demo", "second");
+    }
+
+    @Test
+    void secondDeployWhileQueuedReturnsTheSameBuild() throws Exception {
+        register("blocker");
+        script = (ctx, onStep) -> {
+            if (ctx.appName().equals("blocker")) {
+                blockUntilReleased(onStep, BuildStep.CLONE);
+            }
+        };
+        long blocking = deploy("blocker");
+        awaitStatus(blocking, BuildStatus.RUNNING);
+        long a = deploy("demo");
+        long b = deploy("demo");
+        assertThat(b).isEqualTo(a);
+        assertThat(builds.count()).isEqualTo(2);
+        release.countDown();
+        awaitStatus(a, BuildStatus.SUCCEEDED);
+        long c = deploy("demo"); // nothing queued any more → a new build
+        assertThat(c).isNotEqualTo(a);
+        awaitStatus(c, BuildStatus.SUCCEEDED);
+    }
+
+    @Test
+    void failedStepIsRecordedWithStepAndMessage() throws Exception {
+        script = (ctx, onStep) -> {
+            onStep.accept(BuildStep.CLONE);
+            onStep.accept(BuildStep.BUILD);
+            throw new StepFailedException(BuildStep.BUILD, "docker build failed: 'docker' exited with code 1");
+        };
+        long id = deploy("demo");
+        awaitStatus(id, BuildStatus.FAILED);
+        mvc.perform(get("/api/builds/" + id))
+                .andExpect(jsonPath("$.step").value("BUILD"))
+                .andExpect(jsonPath("$.error").value("docker build failed: 'docker' exited with code 1"));
+        mvc.perform(get("/api/builds/" + id + "/log"))
+                .andExpect(content().string(org.hamcrest.Matchers.containsString(
+                        "FAILED in BUILD: docker build failed")));
+        mvc.perform(get("/api/apps/demo")).andExpect(jsonPath("$.status").value("FAILED"));
+    }
+
+    @Test
+    void unexpectedExceptionFailsTheBuildAndTheWorkerKeepsGoing() throws Exception {
+        script = (ctx, onStep) -> {
+            onStep.accept(BuildStep.CLONE);
+            throw new IllegalStateException("boom");
+        };
+        long id = deploy("demo");
+        awaitStatus(id, BuildStatus.FAILED);
+        assertThat(builds.findById(id).orElseThrow().getError()).isEqualTo("internal error: boom");
+
+        script = SUCCESS;
+        long next = deploy("demo");
+        awaitStatus(next, BuildStatus.SUCCEEDED);
+    }
+
+    @Test
+    void historyIsNewestFirst() throws Exception {
+        long first = deploy("demo");
+        awaitStatus(first, BuildStatus.SUCCEEDED);
+        long second = deploy("demo");
+        awaitStatus(second, BuildStatus.SUCCEEDED);
+        mvc.perform(get("/api/apps/demo/builds"))
+                .andExpect(jsonPath("$.length()").value(2))
+                .andExpect(jsonPath("$[0].id").value(second))
+                .andExpect(jsonPath("$[1].id").value(first));
+    }
+
+    @Test
+    void unknownAppOrBuildIs404() throws Exception {
+        mvc.perform(post("/api/apps/nope/deploy")).andExpect(status().isNotFound());
+        mvc.perform(get("/api/apps/nope/builds")).andExpect(status().isNotFound());
+        mvc.perform(get("/api/builds/999999")).andExpect(status().isNotFound())
+                .andExpect(jsonPath("$.detail").value("Build 999999 not found"));
+        mvc.perform(get("/api/builds/999999/log")).andExpect(status().isNotFound());
+    }
+
+    @Test
+    void deleteIsRefusedWhileBuildingThenRemovesHistory() throws Exception {
+        script = (ctx, onStep) -> blockUntilReleased(onStep, BuildStep.CLONE);
+        long id = deploy("demo");
+        awaitStatus(id, BuildStatus.RUNNING);
+        mvc.perform(delete("/api/apps/demo"))
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.detail").value(org.hamcrest.Matchers.containsString("queued or running")));
+
+        release.countDown();
+        awaitStatus(id, BuildStatus.SUCCEEDED);
+        mvc.perform(delete("/api/apps/demo")).andExpect(status().isNoContent());
+        assertThat(builds.count()).isZero();
+    }
+
+    @Test
+    void restartFailsRunningBuildsAndResumesQueuedOnes() throws Exception {
+        App app = apps.findByName("demo").orElseThrow();
+        Build died = new Build(app, Instant.now());
+        died.start(Instant.now()); // was RUNNING when the old process stopped
+        died = builds.save(died);
+        Build waiting = builds.save(new Build(app, Instant.now()));
+
+        worker.resumeAfterRestart();
+
+        Build failed = builds.findById(died.getId()).orElseThrow();
+        assertThat(failed.getStatus()).isEqualTo(BuildStatus.FAILED);
+        assertThat(failed.getError()).isEqualTo(BuildService.RESTART_ERROR);
+        awaitStatus(waiting.getId(), BuildStatus.SUCCEEDED);
+    }
+
+    @Test
+    void restartDeletesLeftoverWorkspaces() throws Exception {
+        Path stale = props.workDir().resolve("12345/src/demo-app");
+        Files.createDirectories(stale);
+        Files.writeString(stale.resolve("pom.xml"), "<project/>");
+        worker.resumeAfterRestart();
+        assertThat(props.workDir()).isEmptyDirectory();
+    }
+
+    @Test
+    @DirtiesContext // stops this context's build executor
+    void shutdownCancelsTheRunningBuildAndRecordsIt() throws Exception {
+        script = (ctx, onStep) -> blockUntilReleased(onStep, BuildStep.BUILD); // never released
+        long id = deploy("demo");
+        awaitStatus(id, BuildStatus.RUNNING);
+
+        worker.stop(); // what Spring calls on SIGTERM
+
+        Build b = builds.findById(id).orElseThrow();
+        assertThat(b.getStatus()).isEqualTo(BuildStatus.CANCELLED);
+        assertThat(b.getStep()).isEqualTo(BuildStep.BUILD);
+        assertThat(b.getError()).isEqualTo("cancelled");
+    }
+
+    @Test
+    void longErrorsAreTruncated() {
+        App app = apps.findByName("demo").orElseThrow();
+        Build b = new Build(app, Instant.now());
+        b.finish(BuildStatus.FAILED, BuildStep.BUILD, null, "x".repeat(5000), Instant.now());
+        assertThat(b.getError()).hasSize(Build.MAX_ERROR_LENGTH).endsWith("…");
+    }
+}

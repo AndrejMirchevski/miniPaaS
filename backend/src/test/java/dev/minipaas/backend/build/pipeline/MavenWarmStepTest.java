@@ -80,8 +80,12 @@ class MavenWarmStepTest {
         Object uid = Files.getAttribute(props.m2Repo(), "unix:uid");
         Object gid = Files.getAttribute(props.m2Repo(), "unix:gid");
         Path copy = ctx.workspace().resolve("warm");
-        assertThat(runner.commands).singleElement().satisfies(cmd -> assertThat(cmd.args()).containsExactly(
-                "docker", "run", "--rm", "--user", uid + ":" + gid,
+        assertThat(runner.commands).hasSize(2); // sweep (nothing found), then the warm-up
+        assertThat(runner.commands.getFirst().args()).containsExactly("docker", "ps", "-aq",
+                "--filter", "label=minipaas.warm", "--filter", "status=created", "--filter", "status=exited");
+        assertThat(runner.commands.get(1)).satisfies(cmd -> assertThat(cmd.args()).containsExactly(
+                "docker", "run", "--rm", "--name", "minipaas-warm-5", "--label", "minipaas.warm=5",
+                "--user", uid + ":" + gid,
                 "-e", "HOME=/tmp", "-e", "MAVEN_CONFIG=/tmp/.m2",
                 "-v", props.m2Repo() + ":/m2", "-v", copy + ":/src", "-w", "/src",
                 "maven:3-eclipse-temurin-21",
@@ -92,7 +96,17 @@ class MavenWarmStepTest {
     }
 
     @Test
+    void sweepsLeftoverWarmUpContainersBeforeStartingANewOne() throws Exception {
+        runner.psOutput = List.of("abc123", "def456");
+        step(true).execute(ctx);
+        assertThat(runner.commands.get(1).args()).containsExactly("docker", "rm", "-f", "abc123", "def456");
+        assertThat(runner.commands.get(2).args().get(1)).isEqualTo("run");
+        assertThat(log).contains("[minipaas] Removed 2 leftover warm-up container(s) of cancelled builds");
+    }
+
+    @Test
     void mavenFailureBecomesStepFailure() {
+        runner.failOn = "run";
         runner.failWithExitCode = 1;
         assertThatThrownBy(() -> step(true).execute(ctx))
                 .isInstanceOfSatisfying(StepFailedException.class, e -> {
@@ -100,6 +114,18 @@ class MavenWarmStepTest {
                     assertThat(e.getMessage()).isEqualTo(
                             "Maven failed while downloading dependencies: 'docker' exited with code 1");
                 });
+        assertThat(Files.exists(ctx.workspace().resolve("warm"))).isFalse();
+        assertThat(runner.commands.getLast().args()).containsExactly("docker", "rm", "-f", "minipaas-warm-5");
+    }
+
+    @Test
+    void cancelledWarmUpRemovesItsContainerAndStaysCancelled() {
+        runner.failOn = "run";
+        runner.interrupt = true;
+        assertThatThrownBy(() -> step(true).execute(ctx)).isInstanceOf(InterruptedException.class);
+        assertThat(runner.commands).hasSize(3); // ps, run (interrupted), rm
+        assertThat(runner.commands.getLast().args()).containsExactly("docker", "rm", "-f", "minipaas-warm-5");
+        assertThat(Thread.interrupted()).as("no stray interrupt flag left on the thread").isFalse();
         assertThat(Files.exists(ctx.workspace().resolve("warm"))).isFalse();
     }
 }

@@ -56,15 +56,29 @@ final class PipelineTestSupport {
     /** Records commands instead of running them; can fail on demand or inspect files during the "run". */
     static class FakeRunner extends ProcessRunner {
         final List<Command> commands = new CopyOnWriteArrayList<>();
+        /** The docker subcommand ("run", "build", ...) that fails or is interrupted; null = all. */
+        String failOn = null;
         int failWithExitCode = 0;
+        boolean interrupt = false;
+        /** Lines printed by "docker ps" (container IDs). */
+        List<String> psOutput = List.of();
         Consumer<Command> duringRun = c -> { };
 
         @Override
-        public Duration run(Command cmd, Consumer<String> onLine) throws CommandFailedException {
+        public Duration run(Command cmd, Consumer<String> onLine) throws CommandFailedException, InterruptedException {
             commands.add(cmd);
+            String sub = cmd.args().get(1);
+            if (sub.equals("ps")) {
+                psOutput.forEach(onLine);
+                return Duration.ZERO;
+            }
             duringRun.accept(cmd);
-            onLine.accept("fake output of " + cmd.args().get(1));
-            if (failWithExitCode != 0) {
+            onLine.accept("fake output of " + sub);
+            boolean target = failOn == null || failOn.equals(sub);
+            if (target && interrupt) {
+                throw new InterruptedException("cancelled");
+            }
+            if (target && failWithExitCode != 0) {
                 throw CommandFailedException.exited(cmd, failWithExitCode);
             }
             return Duration.ZERO;

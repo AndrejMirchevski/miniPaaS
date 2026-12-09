@@ -15,8 +15,10 @@ import org.springframework.web.context.request.WebRequest;
 import org.springframework.web.servlet.mvc.method.annotation.ResponseEntityExceptionHandler;
 
 import dev.minipaas.backend.app.AppAlreadyExistsException;
+import dev.minipaas.backend.app.AppBusyException;
 import dev.minipaas.backend.app.AppNotFoundException;
 import dev.minipaas.backend.app.InvalidAppException;
+import dev.minipaas.backend.build.BuildNotFoundException;
 
 /**
  * Maps errors to RFC 9457 problem responses ({@code application/problem+json}).
@@ -39,13 +41,13 @@ public class ApiExceptionHandler extends ResponseEntityExceptionHandler {
         return validationProblem(ex.errors());
     }
 
-    @ExceptionHandler(AppNotFoundException.class)
-    public ProblemDetail notFound(AppNotFoundException ex) {
+    @ExceptionHandler({ AppNotFoundException.class, BuildNotFoundException.class })
+    public ProblemDetail notFound(RuntimeException ex) {
         return problem(HttpStatus.NOT_FOUND, "Not found", ex.getMessage());
     }
 
-    @ExceptionHandler(AppAlreadyExistsException.class)
-    public ProblemDetail conflict(AppAlreadyExistsException ex) {
+    @ExceptionHandler({ AppAlreadyExistsException.class, AppBusyException.class })
+    public ProblemDetail conflict(RuntimeException ex) {
         return problem(HttpStatus.CONFLICT, "Conflict", ex.getMessage());
     }
 

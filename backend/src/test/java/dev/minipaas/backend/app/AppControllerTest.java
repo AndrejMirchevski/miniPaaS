@@ -20,6 +20,8 @@ import org.springframework.http.MediaType;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.ResultActions;
 
+import dev.minipaas.backend.build.BuildRepository;
+
 @SpringBootTest
 @AutoConfigureMockMvc
 class AppControllerTest {
@@ -30,8 +32,13 @@ class AppControllerTest {
     @Autowired
     AppRepository apps;
 
+    @Autowired
+    BuildRepository builds;
+
+    /** The in-memory DB is shared by all test classes in this JVM: delete builds (FK) before apps. */
     @BeforeEach
     void emptyDatabase() {
+        builds.deleteAll();
         apps.deleteAll();
     }
 

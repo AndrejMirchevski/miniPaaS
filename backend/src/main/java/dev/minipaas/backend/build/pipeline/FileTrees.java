@@ -11,7 +11,7 @@ import java.nio.file.attribute.BasicFileAttributes;
 import java.util.Set;
 
 /** Small file-tree helpers. Never follow symbolic links (a repo may contain links to anywhere). */
-final class FileTrees {
+public final class FileTrees {
 
     private FileTrees() {
     }
@@ -37,7 +37,7 @@ final class FileTrees {
     }
 
     /** Deletes a tree if it exists; links are deleted, not followed. */
-    static void deleteRecursively(Path root) throws IOException {
+    public static void deleteRecursively(Path root) throws IOException {
         if (!Files.exists(root, LinkOption.NOFOLLOW_LINKS)) {
             return;
         }
