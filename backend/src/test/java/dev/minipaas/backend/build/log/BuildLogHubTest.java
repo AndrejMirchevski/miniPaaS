@@ -66,6 +66,49 @@ class BuildLogHubTest {
     }
 
     @Test
+    void queuedBuildIgnoresALeftoverFileWithTheSameIdAndWaitsForTheRealLog() throws Exception {
+        Files.writeString(dir.resolve("5.log"), "stale line from a reset database\n");
+        RecordingListener l = new RecordingListener();
+        hub.subscribeOrAwait(5, false, l);
+        assertThat(l.lines).isEmpty();
+        assertThat(hub.subscriberCount(5)).isEqualTo(1);
+
+        BuildLog log = hub.open(5); // the worker starts the build
+        log.append("fresh");
+        hub.close(5);
+        assertThat(l.lines).containsExactly("fresh");
+        assertThat(l.isClosed()).isTrue();
+    }
+
+    @Test
+    void buildClosedByThisProcessIsReplayedEvenIfTheCallerSawItQueued() {
+        hub.open(6).append("quick build");
+        hub.close(6); // finished between the caller's DB read and its subscribe
+        RecordingListener l = new RecordingListener();
+        hub.subscribeOrAwait(6, false, l);
+        assertThat(l.lines).containsExactly("quick build");
+        assertThat(l.isClosed()).isTrue();
+    }
+
+    @Test
+    void finishedBuildWithoutLogJustCloses() {
+        RecordingListener l = new RecordingListener();
+        hub.subscribeOrAwait(7, true, l);
+        assertThat(l.lines).isEmpty();
+        assertThat(l.isClosed()).isTrue();
+    }
+
+    @Test
+    void waitingListenerCanUnsubscribe() {
+        RecordingListener l = new RecordingListener();
+        hub.subscribeOrAwait(8, false, l);
+        hub.unsubscribe(8, l);
+        assertThat(hub.subscriberCount(8)).isZero();
+        hub.open(8).append("x");
+        assertThat(l.lines).isEmpty();
+    }
+
+    @Test
     void closeOfUnknownBuildIsANoOp() {
         hub.close(42);
         assertThat(hub.isLive(42)).isFalse();

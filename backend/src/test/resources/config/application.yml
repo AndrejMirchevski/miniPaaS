@@ -6,4 +6,6 @@ spring:
     url: jdbc:h2:mem:minipaas;DB_CLOSE_DELAY=-1
 
 minipaas:
-  data-dir: ${java.io.tmpdir}/minipaas-test-data
+  sse-heartbeat: 200ms   # so tests notice disconnected idle clients quickly
+  # unique per test run: build ids restart at 1 in the in-memory DB, old log files must not match
+  data-dir: ${java.io.tmpdir}/minipaas-test-data-${random.uuid}

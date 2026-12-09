@@ -93,6 +93,10 @@ public class BuildLog {
         listeners.remove(listener);
     }
 
+    public synchronized int listenerCount() {
+        return listeners.size();
+    }
+
     public synchronized boolean isClosed() {
         return closed;
     }

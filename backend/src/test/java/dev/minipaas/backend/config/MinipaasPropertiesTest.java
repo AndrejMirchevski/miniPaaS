@@ -25,11 +25,13 @@ class MinipaasPropertiesTest {
         assertThat(props.mavenImage()).isEqualTo("maven:3-eclipse-temurin-21");
         assertThat(props.buildTimeout()).isEqualTo(Duration.ofMinutes(15));
         assertThat(props.deployTimeout()).isEqualTo(Duration.ofMinutes(3));
+        assertThat(props.sseHeartbeat()).isEqualTo(Duration.ofMillis(200)); // test override of 15s
     }
 
     @Test
     void testProfileUsesThrowawayDataDir() {
-        assertThat(props.dataDir()).isEqualTo(Path.of(System.getProperty("java.io.tmpdir"), "minipaas-test-data"));
+        assertThat(props.dataDir().getParent()).isEqualTo(Path.of(System.getProperty("java.io.tmpdir")));
+        assertThat(props.dataDir().getFileName().toString()).startsWith("minipaas-test-data-");
         assertThat(props.workDir()).isEqualTo(props.dataDir().resolve("work"));
         assertThat(props.buildLogDir()).isEqualTo(props.dataDir().resolve("builds"));
     }

@@ -24,7 +24,7 @@ final class PipelineTestSupport {
 
     static MinipaasProperties props(Path home, Path dataDir, Path m2Repo) {
         return new MinipaasProperties(home, dataDir, m2Repo, "localhost:5000", "minipaas", "localhost",
-                "maven:3-eclipse-temurin-21", Duration.ofMinutes(10), Duration.ofMinutes(3));
+                "maven:3-eclipse-temurin-21", Duration.ofMinutes(10), Duration.ofMinutes(3), Duration.ofSeconds(15));
     }
 
     static BuildContext context(long buildId, String app, String gitUrl, String subfolder, Path workspace,

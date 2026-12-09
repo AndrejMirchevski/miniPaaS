@@ -27,3 +27,4 @@ minipaas:
   maven-image: maven:3-eclipse-temurin-21
   build-timeout: 15m
   deploy-timeout: 3m
+  sse-heartbeat: 15s
