@@ -13,16 +13,16 @@ public class CommandFailedException extends Exception {
         this.timedOut = timedOut;
     }
 
-    static CommandFailedException exited(Command cmd, int exitCode) {
+    public static CommandFailedException exited(Command cmd, int exitCode) {
         return new CommandFailedException(name(cmd) + " exited with code " + exitCode, exitCode, false, null);
     }
 
-    static CommandFailedException timedOut(Command cmd) {
+    public static CommandFailedException timedOut(Command cmd) {
         return new CommandFailedException(name(cmd) + " timed out after " + cmd.timeout().toSeconds() + " s",
                 -1, true, null);
     }
 
-    static CommandFailedException couldNotStart(Command cmd, Throwable cause) {
+    public static CommandFailedException couldNotStart(Command cmd, Throwable cause) {
         return new CommandFailedException(name(cmd) + " could not be started: " + cause.getMessage(), -1, false,
                 cause);
     }

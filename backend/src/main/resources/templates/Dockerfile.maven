@@ -1,0 +1,19 @@
+# MiniPaaS Maven template: used when an app has a pom.xml but no Dockerfile.
+# Builds with the shared Maven cache (named build context "m2") and runs the largest jar
+# in target/ (for Spring Boot: the executable fat jar) on a Java 21 JRE.
+# No "# syntax=" line: it would download the Dockerfile frontend and break offline builds.
+ARG MAVEN_IMAGE=maven:3-eclipse-temurin-21
+
+FROM ${MAVEN_IMAGE} AS build
+WORKDIR /src
+COPY . .
+RUN --mount=type=bind,from=m2,target=/m2,rw \
+    mvn -B -ntp -Dmaven.repo.local=/m2 package -DskipTests \
+ && jar="$(find target -maxdepth 1 -name '*.jar' ! -name '*-sources.jar' ! -name '*-javadoc.jar' \
+           -printf '%s %p\n' | sort -rn | head -n 1 | cut -d' ' -f2)" \
+ && if [ -z "$jar" ]; then echo "MiniPaaS: mvn package produced no jar in target/" >&2; exit 1; fi \
+ && cp "$jar" /app.jar
+
+FROM eclipse-temurin:21-jre
+COPY --from=build /app.jar /app.jar
+ENTRYPOINT ["java", "-jar", "/app.jar"]
