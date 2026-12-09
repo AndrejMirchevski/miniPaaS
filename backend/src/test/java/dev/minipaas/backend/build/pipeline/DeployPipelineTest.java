@@ -45,12 +45,13 @@ class DeployPipelineTest {
         Path ws = tmp.resolve("work/1");
         List<BuildStep> progress = new ArrayList<>();
         new DeployPipeline(List.of(step(BuildStep.CLONE, false), step(BuildStep.WARM, false),
-                step(BuildStep.BUILD, false), step(BuildStep.PUSH, false)))
+                step(BuildStep.BUILD, false), step(BuildStep.PUSH, false), step(BuildStep.DEPLOY, false)))
                 .run(context(1, "demo", "file:///x", ".", ws, log), progress::add);
 
-        assertThat(executed).containsExactly("CLONE", "WARM", "BUILD", "PUSH");
-        assertThat(progress).containsExactly(BuildStep.CLONE, BuildStep.WARM, BuildStep.BUILD, BuildStep.PUSH);
-        assertThat(log).contains("[minipaas] ==> CLONE", "[minipaas] ==> PUSH");
+        assertThat(executed).containsExactly("CLONE", "WARM", "BUILD", "PUSH", "DEPLOY");
+        assertThat(progress).containsExactly(BuildStep.CLONE, BuildStep.WARM, BuildStep.BUILD, BuildStep.PUSH,
+                BuildStep.DEPLOY);
+        assertThat(log).contains("[minipaas] ==> CLONE", "[minipaas] ==> DEPLOY");
         assertThat(Files.exists(ws)).isFalse();
     }
 

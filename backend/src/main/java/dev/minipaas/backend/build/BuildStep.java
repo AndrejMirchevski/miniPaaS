@@ -10,6 +10,6 @@ public enum BuildStep {
     BUILD,
     /** docker push to the local registry. */
     PUSH,
-    /** Apply Deployment/Service/Ingress on k3s and wait for the rollout (stage 7). */
+    /** Apply Deployment/Service/Ingress on k3s and wait for the rollout. */
     DEPLOY
 }

@@ -55,9 +55,10 @@ class DockerPipelineTest {
     }
 
     private DeployPipeline pipeline(MinipaasProperties props, boolean online) {
-        return new DeployPipeline(new GitCloneStep(new SourceLocator(), props),
+        // no DEPLOY step: that one needs k3s and is covered by KubeDeployerTest (tag "k8s")
+        return new DeployPipeline(List.of(new GitCloneStep(new SourceLocator(), props),
                 new MavenWarmStep(RUNNER, connectivity(online), props),
-                new ImageBuildStep(RUNNER, props), new ImagePushStep(RUNNER, props));
+                new ImageBuildStep(RUNNER, props), new ImagePushStep(RUNNER, props)));
     }
 
     private static long uniqueBuildId() {

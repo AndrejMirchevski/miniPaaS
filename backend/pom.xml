@@ -21,9 +21,11 @@
     <java.version>21</java.version>
     <fabric8.version>8.0.0</fabric8.version>
     <jgit.version>7.8.1.202611041320-r</jgit.version>
-    <!-- Tests tagged "docker" need Docker, the local registry and ~/minipaas/m2-repo.
-         Skipped by default; run them with:  mvn verify -Dtest.excludedGroups= -Dgroups=docker -->
-    <test.excludedGroups>docker</test.excludedGroups>
+    <!-- Tests tagged "docker" need Docker, the local registry and ~/minipaas/m2-repo;
+         tests tagged "k8s" need k3s (~/.kube/config) and Traefik on port 80.
+         Skipped by default; run them with:  mvn verify -Dtest.excludedGroups= -Dgroups=docker
+                                        or:  mvn verify -Dtest.excludedGroups= -Dgroups=k8s -->
+    <test.excludedGroups>docker,k8s</test.excludedGroups>
   </properties>
 
   <dependencies>

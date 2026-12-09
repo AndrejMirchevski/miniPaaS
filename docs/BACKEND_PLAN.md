@@ -15,8 +15,8 @@ separately.
 | 4 | Pipeline steps: clone, warm, build, push | ✅ done |
 | 5 | Build queue, worker, deploy API, restart recovery | ✅ done |
 | 6 | Live build logs over SSE | ✅ done |
-| 7 | Kubernetes: manifests, apply, rollout wait, DEPLOY step | ⏳ next |
-| 8 | App status from k3s + pod logs | ⬜ |
+| 7 | Kubernetes: manifests, apply, rollout wait, DEPLOY step | ✅ done |
+| 8 | App status from k3s + pod logs | ⏳ next |
 | 9 | Delete app completely, cancel builds | ⬜ |
 | 10 | Offline API end-to-end test | ⬜ |
 
@@ -48,7 +48,10 @@ separately.
    Offline it is skipped with a log line and the build uses the cache.
 5. **Kubernetes:** namespace `minipaas`; labels `app.kubernetes.io/managed-by=minipaas`,
    `minipaas.dev/app=<name>`; fabric8 `serverSideApply()` (one call for create and update);
-   rollout wait with an `observedGeneration` check; TCP readiness probe on the app port.
+   rollout wait with an `observedGeneration` check; TCP readiness probe on the app port;
+   native `preStop: sleep 5` so rolling updates don't drop requests. Pods carry
+   `minipaas.dev/build=<id>` (template only, never in the selector) so a rollout watches exactly
+   its own pods.
 6. **Images:** `localhost:5000/<name>:b<buildId>`, labels `minipaas.app`, `minipaas.build`.
    A new tag per deploy → rolling update.
 7. **Dockerfile:** the app's own `Dockerfile` in its subfolder; if there's only a `pom.xml`,
@@ -72,7 +75,7 @@ config/
   MinipaasProperties.java        minipaas.* (paths, registry, namespace, domain, maven image, timeouts, sse-heartbeat)
   ClockConfig.java               replaceable Clock
   BuildExecutorConfig.java       single "build-worker" thread
-  KubernetesConfig.java          (stage 7) KubernetesClient bean
+  KubernetesConfig.java          KubernetesClient bean (~/.kube/config, JDK HTTP client)
 app/
   App, AppRepository, AppService, AppController, AppValidator, AppStatus
   AppNotFoundException, AppAlreadyExistsException, AppBusyException, InvalidAppException
@@ -91,10 +94,16 @@ build/
   pipeline/
     DeployPipeline, PipelineStep, BuildContext, StepFailedException
     GitCloneStep, SourceLocator, ConnectivityCheck, MavenWarmStep, ImageBuildStep, ImagePushStep
-    KubeDeployStep               (stage 7)
+    KubeDeployStep               DEPLOY: KubeDeployer + RouteCheck, prints "Live at <url>"
     FileTrees
-k8s/                             (stages 7-9)
-  KubeManifests, KubeDeployer, RuntimeStatusService, PodLogService
+k8s/
+  KubeManifests                  pure: Namespace, Deployment, Service, Ingress + labels
+  KubeDeployer                   server-side apply + rollout wait, fail fast, diagnostics
+  RolloutStatus                  pure: kubectl-rollout-status rules (observedGeneration)
+  PodDiagnostics                 pure: pod state text, fatal waiting reasons
+  RouteCheck                     waits until Traefik routes <app>.<domain> (not its placeholder)
+  DeploymentFailedException
+  RuntimeStatusService, PodLogService   (stage 8)
 process/
   Command, ProcessRunner, CommandFailedException
 web/
@@ -198,16 +207,31 @@ build), heartbeat comments (`minipaas.sse-heartbeat`, 15 s) detect clients that 
 idle build, resume via line ids. Queued builds wait in the hub and are attached when the log
 opens. Tested over real HTTP.
 
-### Stage 7 — Kubernetes deploy ⏳
-- `KubernetesConfig`: `KubernetesClient` bean from `~/.kube/config` (JDK HTTP client).
-- `KubeManifests` (pure, unit-tested): Deployment (1 replica, image `b<id>`, container port,
-  TCP readiness probe, labels), Service (port 80 → app port), Ingress (host
-  `<name>.localhost`, Traefik).
-- `KubeDeployer`: ensure namespace `minipaas`; `serverSideApply` with field manager
-  `minipaas` + `forceConflicts`; wait for rollout (`deployTimeout`, **with the
-  observedGeneration check**); on timeout fail with pod status/events in the message.
-- `KubeDeployStep` as the 5th pipeline step (DEPLOY); `DeployPipeline` constructor extended.
-- Check: deploying `demo` through the API → `curl http://demo.localhost` answers.
+### Stage 7 — Kubernetes deploy ✅
+- `KubernetesConfig`: `KubernetesClient` bean from `~/.kube/config` (JDK HTTP client); creating
+  it doesn't connect, so the backend starts while k3s is down.
+- `KubeManifests` (pure): Deployment (1 replica, history 3, image `b<id>`, container `app`,
+  TCP readiness probe, `preStop` sleep 5 s), Service (80 → app port), Ingress
+  (`<name>.<domain>`, class `traefik`).
+- `KubeDeployer`: namespace, Service, Ingress, Deployment via `serverSideApply` (field manager
+  `minipaas`, `forceConflicts`); polls every 1 s with `RolloutStatus` (observedGeneration) and
+  logs each change of rollout/pod state. **Fails fast** on `ImagePullBackOff`,
+  `CrashLoopBackOff`, `InvalidImageName`, `CreateContainer*Error`, `RunContainerError`
+  (a single `ErrImagePull` is retried); otherwise after `deploy-timeout`. On failure the build log
+  gets pod state, the last 5 warning events and the crashed container's last 20 log lines; the
+  error names the state, the last event and, if pods run but aren't ready, the probed port.
+  Interrupt (cancel) → `InterruptedException`; applied objects stay.
+- `RouteCheck`: after the rollout, waits ≤ 20 s until `http://<app>.<domain>` is no longer
+  Traefik's placeholder (`404 page not found` / `no available server`); a missing route is only
+  a warning line, the build still succeeds.
+- `KubeDeployStep` = 5th step (DEPLOY); API errors → "is k3s running?" hint.
+- Tests: unit tests for manifests, rollout rules, pod diagnostics, step, route check (166 total);
+  `KubeDeployerTest` (tag `k8s`, namespace `minipaas-it`, deleted afterwards): deploy + curl,
+  redeploy waits for the new pod, missing image fails fast, wrong port times out with hint, crash
+  loop shows the app's output, interrupt stops the wait.
+- Checked through the API (app `hello` = demo-app): first deploy 8 s, `curl http://hello.localhost`
+  answers; redeploy while curling every 0.2 s: 0 errors in 74 requests; app on the wrong port fails
+  in DEPLOY with "readiness check connects to port 9090 … connection refused".
 
 ### Stage 8 — Status and pod logs
 - `RuntimeStatusService`: Deployment readiness → `RUNNING` / `STARTING` / `DOWN` /
@@ -231,6 +255,17 @@ refusing to run if the internet is reachable (like `offline-build-test.sh`); run
 ---
 
 ## Findings and gotchas
+
+- **Ready ≠ reachable.** For ~1 s after the pod is ready Traefik still answers
+  `no available server` (it hasn't seen the endpoints). Hence `RouteCheck` before "Live at".
+- **Rolling updates dropped requests without `preStop`.** The old pod got SIGTERM while Traefik
+  still sent traffic to it: one 502 and one 504 per redeploy. `preStop: sleep 5` (native sleep
+  action, no `sleep` binary needed in the image) → 0 errors. Pods created before that change don't
+  have it, so the first redeploy after upgrading can still drop a request.
+- **`scripts/offline-build-test.sh` deploys `demo` in namespace `default`** with the host
+  `demo.localhost`. A MiniPaaS app named `demo` (namespace `minipaas`) gets the same host, and
+  Traefik then has two Ingresses for it. Before deploying `demo` through the API:
+  `kubectl -n default delete ingress,service,deployment demo` (the script recreates them when run).
 
 - **Rollout wait needs `observedGeneration`.** Right after an update, the Deployment status
   still describes the *old* generation, which already satisfies "updated = ready = 1"; the
@@ -275,8 +310,9 @@ refusing to run if the internet is reachable (like `offline-build-test.sh`); run
 
 ```bash
 cd ~/minipaas/backend
-mvn clean verify                                   # unit + Spring tests (140), no Docker needed
+mvn clean verify                                   # unit + Spring tests (166), no Docker/k3s needed
 mvn verify -Dtest.excludedGroups= -Dgroups=docker  # DockerPipelineTest: real clone/warm/build/push
+mvn verify -Dtest.excludedGroups= -Dgroups=k8s     # KubeDeployerTest: real deploys on k3s (~45 s)
 java -jar target/minipaas-backend-0.1.0-SNAPSHOT.jar
 ```
 
@@ -284,6 +320,8 @@ Docker tests need Docker + buildx, the registry on `localhost:5000`, `~/minipaas
 committed `~/minipaas` repo. They leave tags in the registry repositories `pipeline-it` and
 `pipeline-it-template`; local copies can be removed with
 `docker images 'localhost:5000/pipeline-it*' -q | xargs -r docker rmi`.
+k8s tests need k3s, Traefik on port 80, `localhost:5000/test:v1` in the registry (nginx, from
+SETUP.md) and Docker for the crash test (pushes `localhost:5000/minipaas-it-crash:b1`).
 
 Reset local state: stop the backend, `rm -rf ~/minipaas/data`.
 
@@ -295,4 +333,6 @@ curl -s -X POST localhost:8080/api/apps -H 'Content-Type: application/json' \
 ID=$(curl -s -X POST localhost:8080/api/apps/demo/deploy | grep -oE '"id":[0-9]+' | head -1 | cut -d: -f2)
 curl -N localhost:8080/api/builds/$ID/logs          # live log, ends with the build
 curl -s localhost:8080/api/apps/demo
+curl http://demo.localhost                          # after the build: SUCCEEDED, step DEPLOY
+kubectl -n minipaas get deploy,svc,ingress,pods
 ```

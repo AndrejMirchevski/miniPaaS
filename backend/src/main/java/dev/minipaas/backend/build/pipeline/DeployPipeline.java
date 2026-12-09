@@ -12,7 +12,7 @@ import org.springframework.stereotype.Component;
 import dev.minipaas.backend.build.BuildStep;
 
 /**
- * Runs the pipeline steps in order: clone → warm → build → push (→ deploy, stage 7).
+ * Runs the pipeline steps in order: clone → warm → build → push → deploy.
  * Stops at the first failure. The build's workspace is always deleted at the end.
  */
 @Component
@@ -21,8 +21,9 @@ public class DeployPipeline {
     private final List<PipelineStep> steps;
 
     @Autowired
-    public DeployPipeline(GitCloneStep clone, MavenWarmStep warm, ImageBuildStep build, ImagePushStep push) {
-        this(List.of(clone, warm, build, push));
+    public DeployPipeline(GitCloneStep clone, MavenWarmStep warm, ImageBuildStep build, ImagePushStep push,
+            KubeDeployStep deploy) {
+        this(List.of(clone, warm, build, push, deploy));
     }
 
     DeployPipeline(List<PipelineStep> steps) {
