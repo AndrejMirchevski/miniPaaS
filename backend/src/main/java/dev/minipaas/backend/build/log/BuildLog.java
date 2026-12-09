@@ -1,11 +1,12 @@
 package dev.minipaas.backend.build.log;
 
 import java.io.BufferedWriter;
+import java.io.FileOutputStream;
 import java.io.IOException;
+import java.io.OutputStreamWriter;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.nio.file.StandardOpenOption;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.stream.Stream;
@@ -43,8 +44,10 @@ public class BuildLog {
         this.file = file;
         this.maxBytes = maxBytes;
         Files.createDirectories(file.getParent());
-        this.writer = Files.newBufferedWriter(file, StandardCharsets.UTF_8, StandardOpenOption.CREATE,
-                StandardOpenOption.TRUNCATE_EXISTING, StandardOpenOption.WRITE);
+        // FileOutputStream, not Files.newBufferedWriter: a channel-based stream is closed for good
+        // when the writing thread is interrupted, and cancelling a build interrupts the worker
+        this.writer = new BufferedWriter(new OutputStreamWriter(new FileOutputStream(file.toFile()),
+                StandardCharsets.UTF_8));
     }
 
     public long buildId() {

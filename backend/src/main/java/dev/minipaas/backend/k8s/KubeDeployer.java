@@ -15,8 +15,10 @@ import io.fabric8.kubernetes.client.KubernetesClient;
 import io.fabric8.kubernetes.client.KubernetesClientException;
 
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.stereotype.Component;
 
+import dev.minipaas.backend.config.KubernetesConfig;
 import dev.minipaas.backend.config.MinipaasProperties;
 
 /**
@@ -42,8 +44,10 @@ public class KubeDeployer {
     private final Duration timeout;
     private final Duration poll;
 
+    /** Uses the patient client: a short API server hiccup is retried instead of failing the deploy. */
     @Autowired
-    public KubeDeployer(KubernetesClient client, KubeManifests manifests, MinipaasProperties props) {
+    public KubeDeployer(@Qualifier(KubernetesConfig.DEPLOY_CLIENT) KubernetesClient client, KubeManifests manifests,
+            MinipaasProperties props) {
         this(client, manifests, props.deployTimeout(), DEFAULT_POLL);
     }
 

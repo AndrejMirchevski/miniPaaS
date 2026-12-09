@@ -12,6 +12,8 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Component;
 
@@ -23,6 +25,8 @@ import dev.minipaas.backend.config.MinipaasProperties;
  */
 @Component
 public class BuildLogHub {
+
+    private static final Logger log = LoggerFactory.getLogger(BuildLogHub.class);
 
     private final Path dir;
     private final long maxBytes;
@@ -176,6 +180,30 @@ public class BuildLogHub {
 
     public synchronized boolean isLive(long buildId) {
         return live.containsKey(buildId);
+    }
+
+    /**
+     * Deletes the log files of finished builds (their app is being deleted). A build whose log is
+     * still open is skipped. Returns how many files were deleted; failures are only logged.
+     */
+    public int delete(List<Long> buildIds) {
+        int deleted = 0;
+        for (long id : buildIds) {
+            synchronized (this) {
+                if (live.containsKey(id)) {
+                    continue;
+                }
+                closedHere.remove(id);
+            }
+            try {
+                if (Files.deleteIfExists(fileFor(id))) {
+                    deleted++;
+                }
+            } catch (IOException e) {
+                log.warn("could not delete the log of build {}: {}", id, e.toString());
+            }
+        }
+        return deleted;
     }
 
     /** All lines of a build's log so far (for tests and plain-text download). */

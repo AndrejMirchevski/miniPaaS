@@ -35,7 +35,9 @@ import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.web.servlet.ResultActions;
 
 import dev.minipaas.backend.build.BuildRepository;
+import dev.minipaas.backend.build.LocalImages;
 import dev.minipaas.backend.k8s.AppRuntime;
+import dev.minipaas.backend.k8s.KubeAppCleaner;
 import dev.minipaas.backend.k8s.KubernetesUnreachableException;
 import dev.minipaas.backend.k8s.NoPodException;
 import dev.minipaas.backend.k8s.PodLogService;
@@ -62,6 +64,13 @@ class AppControllerTest {
 
     @MockitoBean
     PodLogService podLogs;
+
+    /** Deleting an app must not touch the real cluster or Docker either. */
+    @MockitoBean
+    KubeAppCleaner kubeCleaner;
+
+    @MockitoBean
+    LocalImages localImages;
 
     /** The in-memory DB is shared by all test classes in this JVM: delete builds (FK) before apps. */
     @BeforeEach
@@ -265,6 +274,20 @@ class AppControllerTest {
         mvc.perform(delete("/api/apps/demo")).andExpect(status().isNoContent());
         mvc.perform(get("/api/apps/demo")).andExpect(status().isNotFound());
         mvc.perform(delete("/api/apps/demo")).andExpect(status().isNotFound());
+        org.mockito.Mockito.verify(kubeCleaner).delete("demo");
+        org.mockito.Mockito.verify(localImages).remove("demo");
+    }
+
+    @Test
+    void deleteWithK3sDownIs503AndKeepsTheApp() throws Exception {
+        registerDemo();
+        org.mockito.Mockito.when(kubeCleaner.delete("demo"))
+                .thenThrow(new KubernetesUnreachableException("Kubernetes API at x not reachable: refused", null));
+        mvc.perform(delete("/api/apps/demo"))
+                .andExpect(status().isServiceUnavailable())
+                .andExpect(jsonPath("$.detail").value(containsString("not reachable")));
+        mvc.perform(get("/api/apps/demo")).andExpect(status().isOk());
+        org.mockito.Mockito.verifyNoInteractions(localImages);
     }
 
     @Test

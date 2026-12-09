@@ -99,6 +99,27 @@ class KubeDeployerTest {
     }
 
     @Test
+    void cleanerDeletesOnlyTheAppsObjects() throws Exception {
+        deployer(Duration.ofSeconds(90)).deploy("k8s-it-del", NGINX, 80, 1, log::add);
+        deployer(Duration.ofSeconds(90)).deploy("k8s-it-keep", NGINX, 80, 1, log::add);
+        KubeAppCleaner cleaner = new KubeAppCleaner(client, manifests);
+
+        assertThat(cleaner.delete("k8s-it-del"))
+                .containsExactlyInAnyOrder("Ingress/k8s-it-del", "Service/k8s-it-del", "Deployment/k8s-it-del");
+
+        assertThat(client.apps().deployments().inNamespace(NAMESPACE).withName("k8s-it-del").get()).isNull();
+        assertThat(client.services().inNamespace(NAMESPACE).withName("k8s-it-del").get()).isNull();
+        assertThat(client.network().v1().ingresses().inNamespace(NAMESPACE).withName("k8s-it-del").get()).isNull();
+        org.awaitility.Awaitility.await("pods of k8s-it-del gone").atMost(Duration.ofSeconds(60))
+                .until(() -> client.pods().inNamespace(NAMESPACE).withLabel(KubeManifests.APP_LABEL, "k8s-it-del")
+                        .list().getItems().isEmpty());
+        assertThat(client.apps().deployments().inNamespace(NAMESPACE).withName("k8s-it-keep").get()).isNotNull();
+        assertThat(httpGet("http://k8s-it-keep.localhost")).contains("MiniPaaS works");
+
+        assertThat(cleaner.delete("k8s-it-del")).isEmpty(); // repeatable
+    }
+
+    @Test
     void missingImageFailsFastWithThePullError() {
         long t0 = System.nanoTime();
         assertThatThrownBy(() -> deployer(Duration.ofSeconds(150))

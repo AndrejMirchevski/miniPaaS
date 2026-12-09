@@ -43,10 +43,12 @@ public class AppController {
     private final PodLogService podLogs;
     private final PodLogStreamer podLogStreamer;
     private final MinipaasProperties props;
+    private final AppDeletion deletion;
 
     public AppController(AppService service, RuntimeStatusService runtime, PodLogService podLogs,
-            PodLogStreamer podLogStreamer, MinipaasProperties props) {
+            PodLogStreamer podLogStreamer, MinipaasProperties props, AppDeletion deletion) {
         this.service = service;
+        this.deletion = deletion;
         this.runtime = runtime;
         this.podLogs = podLogs;
         this.podLogStreamer = podLogStreamer;
@@ -56,7 +58,7 @@ public class AppController {
     @PostMapping
     public ResponseEntity<AppResponse> register(@Valid @RequestBody CreateAppRequest request) {
         App app = service.register(request);
-        // brand new: nothing can be deployed under this name yet (stage 9 deletes leftovers)
+        // brand new: nothing deployed under this name (a delete removes the k8s objects first)
         return ResponseEntity.created(URI.create("/api/apps/" + app.getName()))
                 .body(toResponse(app, AppRuntime.notDeployed()));
     }
@@ -116,9 +118,13 @@ public class AppController {
         return tail;
     }
 
+    /**
+     * Deletes the app completely (k3s objects, builds, logs, local images): 204; 409 while a
+     * build is queued or running; 503 if k3s can't be reached (then nothing is deleted).
+     */
     @DeleteMapping("/{name}")
     public ResponseEntity<Void> delete(@PathVariable String name) {
-        service.delete(name);
+        deletion.delete(name);
         return ResponseEntity.noContent().build();
     }
 

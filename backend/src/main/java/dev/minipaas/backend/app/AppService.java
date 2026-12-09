@@ -58,18 +58,28 @@ public class AppService {
         return apps.findByName(name).orElseThrow(() -> new AppNotFoundException(name));
     }
 
+    /** @throws AppBusyException a build of the app is queued or running */
+    public void checkNotBusy(App app) {
+        if (builds.existsByAppAndStatusIn(app, EnumSet.of(BuildStatus.QUEUED, BuildStatus.RUNNING))) {
+            throw new AppBusyException(app.getName());
+        }
+    }
+
     /**
-     * Deletes the app and its build history; refused while a build is queued or running.
-     * Kubernetes resources and log files are removed in stage 9.
+     * Deletes the app and its build history from the database; refused while a build is queued
+     * or running (checked again here, in the deleting transaction). Kubernetes objects, log files
+     * and images are removed by {@link AppDeletion}.
+     *
+     * @return the ids of the deleted builds
      */
     @Transactional
-    public void delete(String name) {
+    public List<Long> delete(String name) {
         App app = get(name);
-        if (builds.existsByAppAndStatusIn(app, EnumSet.of(BuildStatus.QUEUED, BuildStatus.RUNNING))) {
-            throw new AppBusyException(name);
-        }
+        checkNotBusy(app);
+        List<Long> buildIds = builds.findIdsByApp(app);
         builds.deleteByApp(app);
         apps.delete(app);
+        return buildIds;
     }
 
     public Optional<Build> latestBuild(App app) {

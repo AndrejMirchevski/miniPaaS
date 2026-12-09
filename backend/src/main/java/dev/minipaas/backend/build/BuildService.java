@@ -21,6 +21,7 @@ public class BuildService {
 
     private static final Logger log = LoggerFactory.getLogger(BuildService.class);
     static final String RESTART_ERROR = "interrupted by a MiniPaaS restart";
+    static final String CANCELLED_ERROR = "cancelled";
 
     private final BuildRepository builds;
     private final AppService apps;
@@ -61,7 +62,7 @@ public class BuildService {
     /** QUEUED → RUNNING. Returns false if the build is no longer queued (then don't run it). */
     @Transactional
     public boolean markRunning(long id) {
-        Build build = get(id);
+        Build build = builds.findByIdForUpdate(id).orElseThrow(() -> new BuildNotFoundException(id));
         if (build.getStatus() != BuildStatus.QUEUED) {
             return false;
         }
@@ -88,6 +89,22 @@ public class BuildService {
     @Transactional
     public void markFinished(long id, BuildStatus status, BuildStep step, String commitSha, String error) {
         get(id).finish(status, step, commitSha, error, now());
+    }
+
+    /**
+     * Cancels the build if it is still QUEUED (the worker then skips it); any other build is left
+     * alone (RUNNING ones are stopped by {@link BuildWorker#cancel}).
+     *
+     * @return the status the build had before this call
+     */
+    @Transactional
+    public BuildStatus cancelQueued(long id) {
+        Build build = builds.findByIdForUpdate(id).orElseThrow(() -> new BuildNotFoundException(id));
+        BuildStatus before = build.getStatus();
+        if (before == BuildStatus.QUEUED) {
+            build.finish(BuildStatus.CANCELLED, null, null, CANCELLED_ERROR, now());
+        }
+        return before;
     }
 
     /**

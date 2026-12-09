@@ -1,8 +1,10 @@
 package dev.minipaas.backend.build;
 
 import java.net.URI;
+import java.time.Duration;
 import java.util.List;
 
+import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -23,11 +25,16 @@ public class BuildController {
     private final BuildService builds;
     private final BuildLogHub logs;
     private final BuildLogStreamer streamer;
+    private final BuildWorker worker;
 
-    public BuildController(BuildService builds, BuildLogHub logs, BuildLogStreamer streamer) {
+    /** How long a cancel request waits for a running build to stop before answering 202. */
+    static final Duration CANCEL_WAIT = Duration.ofSeconds(10);
+
+    public BuildController(BuildService builds, BuildLogHub logs, BuildLogStreamer streamer, BuildWorker worker) {
         this.builds = builds;
         this.logs = logs;
         this.streamer = streamer;
+        this.worker = worker;
     }
 
     /** Queues a deploy; 202 Accepted, the build runs asynchronously. */
@@ -36,6 +43,18 @@ public class BuildController {
         Build build = builds.enqueue(name);
         return ResponseEntity.accepted()
                 .location(URI.create("/api/builds/" + build.getId()))
+                .body(BuildResponse.from(build));
+    }
+
+    /**
+     * Cancels a queued or running build: 200 with the finished build (normally CANCELLED;
+     * a build that finished by itself meanwhile keeps its result), 202 if it is still stopping
+     * after {@link #CANCEL_WAIT}, 409 if it had already finished.
+     */
+    @PostMapping("/api/builds/{id}/cancel")
+    public ResponseEntity<BuildResponse> cancel(@PathVariable long id) {
+        Build build = worker.cancel(id, CANCEL_WAIT);
+        return ResponseEntity.status(build.getStatus().isActive() ? HttpStatus.ACCEPTED : HttpStatus.OK)
                 .body(BuildResponse.from(build));
     }
 

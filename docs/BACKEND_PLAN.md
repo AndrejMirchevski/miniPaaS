@@ -17,8 +17,8 @@ separately.
 | 6 | Live build logs over SSE | ✅ done |
 | 7 | Kubernetes: manifests, apply, rollout wait, DEPLOY step | ✅ done |
 | 8 | App status from k3s + pod logs | ✅ done |
-| 9 | Delete app completely, cancel builds | ⏳ next |
-| 10 | Offline API end-to-end test | ⬜ |
+| 9 | Delete app completely, cancel builds | ✅ done |
+| 10 | Offline API end-to-end test | ⏳ next |
 
 ---
 
@@ -58,7 +58,9 @@ separately.
    the built-in Maven template (`templates/Dockerfile.maven`), written outside the clone and
    passed with `-f`.
 8. **Builds:** single-thread executor → strictly one at a time, in order.
-   `QUEUED → RUNNING → SUCCEEDED / FAILED / CANCELLED`. Cancel = interrupt the worker thread.
+   `QUEUED → RUNNING → SUCCEEDED / FAILED / CANCELLED`. Cancel: a queued build is marked
+   CANCELLED (row lock against the worker starting it); a running one = interrupt the worker
+   thread, but only while the pipeline runs, never during the worker's own DB writes.
 9. **Storage:** `~/minipaas/data/` (git-ignored): `db/` (H2), `builds/<id>.log`,
    `work/<buildId>/` (clone, deleted after every build).
 10. **Safety:** DNS-label names + reserved names; Git URLs only `https://` / `file:///`,
@@ -75,19 +77,24 @@ config/
   MinipaasProperties.java        minipaas.* (paths, registry, namespace, domain, maven image, timeouts, sse-heartbeat)
   ClockConfig.java               replaceable Clock
   BuildExecutorConfig.java       single "build-worker" thread
-  KubernetesConfig.java          KubernetesClient bean (~/.kube/config, JDK HTTP client, 1 retry, 3 s connect)
+  KubernetesConfig.java          two KubernetesClient beans (~/.kube/config, JDK HTTP client, 3 s connect):
+                                 primary = 1 retry (status, logs, delete); "deployKubernetesClient" =
+                                 5 retries, 1 s doubling (~30 s, KubeDeployer only)
 app/
   App, AppRepository, AppService, AppController, AppValidator, AppStatus
+  AppDeletion                    delete completely: k8s → DB → log files → local images
   AppNotFoundException, AppAlreadyExistsException, AppBusyException, InvalidAppException
   dto/ CreateAppRequest, AppResponse
 build/
   Build, BuildStatus, BuildStep, BuildRepository
   BuildService                   enqueue, history, state changes, restart recovery
-  BuildWorker                    runs builds, graceful stop, stale workspace cleanup
+  BuildWorker                    runs builds, cancel (RunningBuild = interrupt gate), graceful stop,
+                                 stale workspace cleanup
   BuildQueuedEvent               delivered after commit (@TransactionalEventListener)
   BuildController                deploy, history, build, text log, SSE log
   BuildLogStreamer               SSE subscriptions
-  BuildNotFoundException
+  BuildNotFoundException, BuildNotCancellableException (409)
+  LocalImages                    best effort: docker image rm of <registry>/<app>:* (label minipaas.app)
   dto/BuildResponse
   log/
     BuildLog, BuildLogHub, BuildLogListener, NoSuchBuildLogException
@@ -98,7 +105,8 @@ build/
     FileTrees
 k8s/
   KubeManifests                  pure: Namespace, Deployment, Service, Ingress + labels
-  KubeDeployer                   server-side apply + rollout wait, fail fast, diagnostics
+  KubeDeployer                   server-side apply + rollout wait, fail fast, diagnostics (patient client)
+  KubeAppCleaner                 delete Ingress, Service, Deployment by label (background propagation)
   RolloutStatus                  pure: kubectl-rollout-status rules (observedGeneration)
   PodDiagnostics                 pure: pod state text, fatal waiting reasons
   RouteCheck                     waits until Traefik routes <app>.<domain> (not its placeholder)
@@ -172,10 +180,11 @@ Schema: `spring.jpa.hibernate.ddl-auto=update` for now (switch to Flyway once it
 | POST | `/api/apps` | register `{name, gitUrl, subfolder?, port?}` → 201 + Location; 400 field errors; 409 duplicate | 2 ✅ |
 | GET | `/api/apps` | list (by name) with `url`, `status`, `lastBuild`, `runtime`; 2 k3s calls for all apps; k3s down → `UNKNOWN`, still 200 | 2/8 ✅ |
 | GET | `/api/apps/{name}` | one app; 404 | 2/8 ✅ |
-| DELETE | `/api/apps/{name}` | 204; 409 while a build is queued/running; deletes build history | 2/5 ✅ (k8s + files: 9) |
+| DELETE | `/api/apps/{name}` | 204; 409 while a build is queued/running (cancel first); 503 if k3s is unreachable (then nothing is deleted); removes k8s objects, builds, log files, local images | 2/5/9 ✅ |
 | POST | `/api/apps/{name}/deploy` | 202 + `Location: /api/builds/{id}`; returns the already-queued build if there is one | 5 ✅ |
 | GET | `/api/apps/{name}/builds` | build history, newest first | 5 ✅ |
 | GET | `/api/builds/{id}` | status, step, commit, image, duration, error; 404 | 5 ✅ |
+| POST | `/api/builds/{id}/cancel` | queued → CANCELLED at once; running → interrupted, waits ≤ 10 s: 200 with the final build, 202 if still stopping; 409 if already finished; 404 | 9 ✅ |
 | GET | `/api/builds/{id}/log` | log so far as `text/plain` | 5 ✅ |
 | GET | `/api/builds/{id}/logs` | **SSE**: `build` → `line` (id = line no.) → `end`; `Last-Event-ID` / `?from=N` | 6 ✅ |
 | GET | `/api/apps/{name}/logs?tail=200&previous=false` | pod log as `text/plain`, header `X-Minipaas-Pod`; `previous=true`: last run of a crashed container; `tail` 1–10000 | 8 ✅ |
@@ -284,13 +293,39 @@ opens. Tested over real HTTP.
   client got `end` "MiniPaaS is shutting down"; with an unreachable API server the list answers in
   ~0.1 s with every app `UNKNOWN`, logs → 503.
 
-### Stage 9 — Delete and cancel
-- Cancel queued builds (mark CANCELLED + `hub.close(id)` so SSE clients get `end`), cancel
-  the running one (`Future.cancel(true)` → interrupt; needs the worker to keep its Future).
-- Delete k8s resources by label `minipaas.dev/app=<name>`, then DB rows, then
-  `data/builds/<id>.log` files.
-- Optional: registry image cleanup (needs `REGISTRY_STORAGE_DELETE_ENABLED=true` on the
-  registry container).
+### Stage 9 — Delete and cancel ✅
+- **Deploy client with retries** (fix after stage 8): a second client bean
+  `deployKubernetesClient` (5 retries, 1 s doubling → waits 1+2+4+8+16 s) only for `KubeDeployer`,
+  so a short k3s API hiccup doesn't fail a deploy. Status, logs and delete keep the fast client
+  (1 retry). Checked with a fake API server answering 503: 2 vs. 6 requests. Trade-off: a deploy
+  while k3s is down now fails after ~30 s instead of at once.
+- **Cancel** `POST /api/builds/{id}/cancel`: `BuildService.cancelQueued` locks the row
+  (`SELECT … FOR UPDATE`; `markRunning` takes the same lock) — QUEUED → CANCELLED, then
+  `hub.close(id)` so waiting SSE clients get `end`; the worker skips it. RUNNING → the worker's
+  `RunningBuild` interrupts the thread. Cancel during DEPLOY: the build log notes that the
+  Deployment was already applied and Kubernetes keeps rolling it out.
+- **Interrupt gate** (`BuildWorker.RunningBuild`): interrupts are allowed only while the pipeline
+  runs; the worker's DB writes inside it (`markStep`, `markPushed`) run `uninterruptibly` and the
+  interrupt is delivered right after; a cancel after the pipeline is dropped (the result stands).
+- **Graceful stop uses the same path:** `stop()` sets `stopping`, cancels the running build via the
+  gate, `shutdown()` (queued tasks return at once and stay QUEUED → resumed on restart), and only
+  falls back to `shutdownNow()` after 15 s.
+- **Delete** (`AppDeletion`): busy → 409 before touching anything; `KubeAppCleaner` deletes Ingress,
+  Service, Deployment by the labels `managed-by=minipaas` + `minipaas.dev/app=<name>` (k3s down →
+  503, app unchanged); DB rows (busy checked again); then best effort: `data/builds/<id>.log`,
+  local Docker image tags. Every step is repeatable, so a failed delete can just be retried.
+- **Registry cleanup not done:** the registry container runs without
+  `REGISTRY_STORAGE_DELETE_ENABLED`; enabling it means recreating the container (and a
+  `registry garbage-collect` to actually free space). Images stay in the registry.
+- Tests (220 + 10 on k3s): gate unit tests, retry counts, cancel queued / running / in DEPLOY /
+  not stopping in time / finished → 409, shutdown leaves queued builds QUEUED, delete busy → 409
+  without touching k3s, delete with k3s down → 503 keeps the app, log files removed;
+  `KubeDeployerTest.cleanerDeletesOnlyTheAppsObjects` (other app keeps serving, repeatable).
+- Checked against the running backend: cancel in BUILD answered in 27 ms with no `docker build`
+  left; cancel in DEPLOY logs the note; queued cancel → SSE `end` with CANCELLED, next build ran;
+  delete while building → 409; delete → 204 in 0.3 s (3 objects, 4 logs, 2 image tags; the pod
+  shut down gracefully); `hello` untouched; SIGTERM during BUILD → stopped in 0.46 s, build
+  CANCELLED, queued build resumed and SUCCEEDED after the restart.
 
 ### Stage 10 — Offline API end-to-end test
 `scripts/api-e2e-test.sh`: register → deploy → follow SSE log → curl `<app>.localhost`,
@@ -302,8 +337,18 @@ refusing to run if the internet is reachable (like `offline-build-test.sh`); run
 ## Findings and gotchas
 
 - **fabric8 retries ~20 s by default.** With k3s down, each request was retried 10 times with
-  exponential backoff: the app list took 19 s. Now 1 retry + 3 s connect timeout → ~0.1 s. Trade-off:
-  a short API blip during a deploy's rollout wait now fails the deploy instead of being retried.
+  exponential backoff: the app list took 19 s. Now 1 retry + 3 s connect timeout → ~0.1 s for reads;
+  the deploy path has its own client with ~30 s of retries (stage 9). `requestRetryBackoffLimit` is
+  the number of *retries* (limit 5 → 6 requests); 5xx answers are retried too.
+- **Interrupting the worker is only safe in the pipeline.** Hikari refuses to hand a connection to
+  an interrupted thread, so an interrupt during `markStep` turned a cancel into "internal error".
+  Hence the interrupt gate (`RunningBuild`).
+- **Channel-based file streams die on interrupt.** `Files.newBufferedWriter` writes through a
+  `FileChannel`, which is closed for good (`ClosedByInterruptException`) when the writing thread is
+  interrupted: the build log file would lose every later line, including "CANCELLED". `BuildLog`
+  now writes through a `FileOutputStream`.
+- **fabric8's delete result** names kinds as `Ingress` / `Service` / `Deployment` (not the plural
+  resource names).
 - **A deleted namespace can linger.** An aborted k8s test run left `minipaas-it` with old objects;
   the next run reused them (stale "progress deadline exceeded"). Both k8s test classes now delete
   their namespace and wait until it is gone before starting. (`kubectl get ns` AGE is the time since
@@ -365,9 +410,9 @@ refusing to run if the internet is reachable (like `offline-build-test.sh`); run
 
 ```bash
 cd ~/minipaas/backend
-mvn clean verify                                   # unit + Spring tests (206), no Docker/k3s needed
+mvn clean verify                                   # unit + Spring tests (220), no Docker/k3s needed
 mvn verify -Dtest.excludedGroups= -Dgroups=docker  # DockerPipelineTest: real clone/warm/build/push
-mvn verify -Dtest.excludedGroups= -Dgroups=k8s     # KubeDeployerTest + RuntimeAndLogsK8sTest on k3s (~1 min)
+mvn verify -Dtest.excludedGroups= -Dgroups=k8s     # KubeDeployerTest + RuntimeAndLogsK8sTest on k3s (10, ~1.5 min)
 java -jar target/minipaas-backend-0.1.0-SNAPSHOT.jar
 ```
 
@@ -393,5 +438,7 @@ curl http://demo.localhost                          # after the build: SUCCEEDED
 curl -s localhost:8080/api/apps/demo                # status RUNNING, runtime.pods
 curl -s 'localhost:8080/api/apps/demo/logs?tail=20' # the app's own log
 curl -N 'localhost:8080/api/apps/demo/logs?follow=true&tail=5'   # live, ends with the pod
+curl -s -X POST localhost:8080/api/builds/$ID/cancel   # while queued or running
+curl -s -X DELETE localhost:8080/api/apps/demo      # k8s objects, builds, logs, local images
 kubectl -n minipaas get deploy,svc,ingress,pods
 ```

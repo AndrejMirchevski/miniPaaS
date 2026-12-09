@@ -18,6 +18,7 @@ import dev.minipaas.backend.app.AppAlreadyExistsException;
 import dev.minipaas.backend.app.AppBusyException;
 import dev.minipaas.backend.app.AppNotFoundException;
 import dev.minipaas.backend.app.InvalidAppException;
+import dev.minipaas.backend.build.BuildNotCancellableException;
 import dev.minipaas.backend.build.BuildNotFoundException;
 import dev.minipaas.backend.k8s.KubernetesUnreachableException;
 import dev.minipaas.backend.k8s.NoPodException;
@@ -54,7 +55,8 @@ public class ApiExceptionHandler extends ResponseEntityExceptionHandler {
         return problem(HttpStatus.NOT_FOUND, "Not found", ex.getMessage());
     }
 
-    @ExceptionHandler({ AppAlreadyExistsException.class, AppBusyException.class, PodLogUnavailableException.class })
+    @ExceptionHandler({ AppAlreadyExistsException.class, AppBusyException.class, BuildNotCancellableException.class,
+            PodLogUnavailableException.class })
     public ProblemDetail conflict(RuntimeException ex) {
         return problem(HttpStatus.CONFLICT, "Conflict", ex.getMessage());
     }

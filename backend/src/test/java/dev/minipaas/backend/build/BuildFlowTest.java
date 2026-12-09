@@ -41,6 +41,7 @@ import dev.minipaas.backend.build.pipeline.BuildContext;
 import dev.minipaas.backend.build.pipeline.DeployPipeline;
 import dev.minipaas.backend.build.pipeline.PipelineListener;
 import dev.minipaas.backend.k8s.AppRuntime;
+import dev.minipaas.backend.k8s.KubeAppCleaner;
 import dev.minipaas.backend.k8s.RuntimeStatusService;
 import dev.minipaas.backend.build.pipeline.PipelineTestAccess;
 import dev.minipaas.backend.build.pipeline.StepFailedException;
@@ -72,6 +73,12 @@ class BuildFlowTest {
     /** Never ask the real cluster from these tests: nothing is deployed. */
     @MockitoBean
     RuntimeStatusService runtime;
+
+    @MockitoBean
+    KubeAppCleaner kubeCleaner;
+
+    @MockitoBean
+    LocalImages localImages;
 
     interface Script {
         void run(BuildContext ctx, PipelineListener onStep) throws Exception;
@@ -322,10 +329,112 @@ class BuildFlowTest {
                 .andExpect(status().isConflict())
                 .andExpect(jsonPath("$.detail").value(org.hamcrest.Matchers.containsString("queued or running")));
 
+        org.mockito.Mockito.verifyNoInteractions(kubeCleaner); // refused before touching k3s
+
         release.countDown();
         awaitStatus(id, BuildStatus.SUCCEEDED);
+        assertThat(props.buildLogDir().resolve(id + ".log")).exists();
         mvc.perform(delete("/api/apps/demo")).andExpect(status().isNoContent());
         assertThat(builds.count()).isZero();
+        assertThat(props.buildLogDir().resolve(id + ".log")).doesNotExist();
+        org.mockito.Mockito.verify(kubeCleaner).delete("demo");
+        org.mockito.Mockito.verify(localImages).remove("demo");
+    }
+
+    // ---- cancel -------------------------------------------------------------------------
+
+    @Test
+    void cancelledQueuedBuildIsSkippedByTheWorker() throws Exception {
+        AtomicInteger runs = new AtomicInteger();
+        script = (ctx, onStep) -> {
+            runs.incrementAndGet();
+            blockUntilReleased(onStep, BuildStep.CLONE);
+        };
+        long first = deploy("demo");
+        awaitStatus(first, BuildStatus.RUNNING);
+        register("other");
+        long queued = deploy("other");
+
+        mvc.perform(post("/api/builds/" + queued + "/cancel"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.status").value("CANCELLED"))
+                .andExpect(jsonPath("$.step").doesNotExist())
+                .andExpect(jsonPath("$.error").value("cancelled"));
+
+        release.countDown();
+        long third = deploy("other"); // a new deploy, not the cancelled one
+        assertThat(third).isNotEqualTo(queued);
+        awaitStatus(third, BuildStatus.SUCCEEDED); // builds run in order: the cancelled one was skipped
+        assertThat(runs).hasValue(2);
+        assertThat(statusOf(queued)).isEqualTo(BuildStatus.CANCELLED);
+        mvc.perform(get("/api/builds/" + queued + "/log")).andExpect(content().string(""));
+    }
+
+    @Test
+    void cancelInterruptsTheRunningBuild() throws Exception {
+        script = (ctx, onStep) -> blockUntilReleased(onStep, BuildStep.BUILD); // never released
+        long id = deploy("demo");
+        await().atMost(Duration.ofSeconds(10)).until(() -> builds.findById(id).orElseThrow().getStep() == BuildStep.BUILD);
+
+        mvc.perform(post("/api/builds/" + id + "/cancel"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.status").value("CANCELLED"))
+                .andExpect(jsonPath("$.step").value("BUILD"))
+                .andExpect(jsonPath("$.error").value("cancelled"));
+        mvc.perform(get("/api/builds/" + id + "/log"))
+                .andExpect(content().string(org.hamcrest.Matchers.endsWith("CANCELLED\n")));
+
+        long next = deploy("demo"); // the worker goes on
+        release.countDown();
+        script = SUCCESS;
+        awaitStatus(next, BuildStatus.SUCCEEDED);
+    }
+
+    @Test
+    void cancelDuringDeployNotesThatTheDeploymentWasApplied() throws Exception {
+        script = (ctx, onStep) -> blockUntilReleased(onStep, BuildStep.DEPLOY);
+        long id = deploy("demo");
+        await().atMost(Duration.ofSeconds(10)).until(() -> builds.findById(id).orElseThrow().getStep() == BuildStep.DEPLOY);
+
+        mvc.perform(post("/api/builds/" + id + "/cancel")).andExpect(jsonPath("$.status").value("CANCELLED"));
+        mvc.perform(get("/api/builds/" + id + "/log"))
+                .andExpect(content().string(org.hamcrest.Matchers.containsString("already applied to k3s")));
+    }
+
+    @Test
+    void buildThatDoesNotStopInTimeIsStillRunning() throws Exception {
+        CountDownLatch interrupted = new CountDownLatch(1);
+        script = (ctx, onStep) -> {
+            onStep.stepStarted(BuildStep.BUILD);
+            while (true) {
+                try {
+                    if (release.await(10, TimeUnit.SECONDS)) {
+                        return;
+                    }
+                } catch (InterruptedException e) {
+                    interrupted.countDown(); // ignores the cancel, like a step stuck in a native call
+                }
+            }
+        };
+        long id = deploy("demo");
+        await().atMost(Duration.ofSeconds(10)).until(() -> builds.findById(id).orElseThrow().getStep() == BuildStep.BUILD);
+
+        Build b = worker.cancel(id, Duration.ofMillis(200));
+
+        assertThat(interrupted.await(5, TimeUnit.SECONDS)).isTrue();
+        assertThat(b.getStatus()).isEqualTo(BuildStatus.RUNNING); // the controller answers 202
+        release.countDown();
+        awaitStatus(id, BuildStatus.SUCCEEDED); // the cancel came too late: the build's result stands
+    }
+
+    @Test
+    void cancellingAFinishedBuildIs409() throws Exception {
+        long id = deploy("demo");
+        awaitStatus(id, BuildStatus.SUCCEEDED);
+        mvc.perform(post("/api/builds/" + id + "/cancel"))
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.detail").value("Build " + id + " has already finished (SUCCEEDED)"));
+        mvc.perform(post("/api/builds/999999/cancel")).andExpect(status().isNotFound());
     }
 
     @Test
@@ -360,12 +469,20 @@ class BuildFlowTest {
         long id = deploy("demo");
         awaitStatus(id, BuildStatus.RUNNING);
 
+        register("other");
+        long queued = deploy("other");
+
         worker.stop(); // what Spring calls on SIGTERM
 
         Build b = builds.findById(id).orElseThrow();
         assertThat(b.getStatus()).isEqualTo(BuildStatus.CANCELLED);
         assertThat(b.getStep()).isEqualTo(BuildStep.BUILD);
         assertThat(b.getError()).isEqualTo("cancelled");
+        assertThat(statusOf(queued)).isEqualTo(BuildStatus.QUEUED); // resumed after the restart
+
+        Build q = builds.findById(queued).orElseThrow(); // let @AfterEach see no active build
+        q.finish(BuildStatus.CANCELLED, null, null, "test cleanup", Instant.now());
+        builds.save(q);
     }
 
     @Test
