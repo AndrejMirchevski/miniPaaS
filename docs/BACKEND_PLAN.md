@@ -16,8 +16,8 @@ separately.
 | 5 | Build queue, worker, deploy API, restart recovery | ✅ done |
 | 6 | Live build logs over SSE | ✅ done |
 | 7 | Kubernetes: manifests, apply, rollout wait, DEPLOY step | ✅ done |
-| 8 | App status from k3s + pod logs | ⏳ next |
-| 9 | Delete app completely, cancel builds | ⬜ |
+| 8 | App status from k3s + pod logs | ✅ done |
+| 9 | Delete app completely, cancel builds | ⏳ next |
 | 10 | Offline API end-to-end test | ⬜ |
 
 ---
@@ -75,7 +75,7 @@ config/
   MinipaasProperties.java        minipaas.* (paths, registry, namespace, domain, maven image, timeouts, sse-heartbeat)
   ClockConfig.java               replaceable Clock
   BuildExecutorConfig.java       single "build-worker" thread
-  KubernetesConfig.java          KubernetesClient bean (~/.kube/config, JDK HTTP client)
+  KubernetesConfig.java          KubernetesClient bean (~/.kube/config, JDK HTTP client, 1 retry, 3 s connect)
 app/
   App, AppRepository, AppService, AppController, AppValidator, AppStatus
   AppNotFoundException, AppAlreadyExistsException, AppBusyException, InvalidAppException
@@ -92,7 +92,7 @@ build/
   log/
     BuildLog, BuildLogHub, BuildLogListener, NoSuchBuildLogException
   pipeline/
-    DeployPipeline, PipelineStep, BuildContext, StepFailedException
+    DeployPipeline, PipelineStep, PipelineListener, BuildContext, StepFailedException
     GitCloneStep, SourceLocator, ConnectivityCheck, MavenWarmStep, ImageBuildStep, ImagePushStep
     KubeDeployStep               DEPLOY: KubeDeployer + RouteCheck, prints "Live at <url>"
     FileTrees
@@ -103,11 +103,16 @@ k8s/
   PodDiagnostics                 pure: pod state text, fatal waiting reasons
   RouteCheck                     waits until Traefik routes <app>.<domain> (not its placeholder)
   DeploymentFailedException
-  RuntimeStatusService, PodLogService   (stage 8)
+  RuntimeStatusService           Deployment + pods → RuntimeState (evaluate() is pure)
+  AppRuntime, RuntimeState       what k3s says about an app (in the app JSON as "runtime")
+  PodLogService                  pick the pod, tail / previous / follow (LogWatch)
+  PodLogStreamer                 pod log → SSE; SmartLifecycle ends open streams on shutdown
+  KubernetesUnreachableException (503), NoPodException (404), PodLogUnavailableException (409)
 process/
   Command, ProcessRunner, CommandFailedException
 web/
   ApiExceptionHandler            RFC 9457 problem JSON, field errors under "errors"
+  InvalidParameterException      out-of-range query parameter → 400 with "errors"
 resources/
   application.yml, templates/Dockerfile.maven
 ```
@@ -136,13 +141,25 @@ resources/
 | `status` | QUEUED, RUNNING, SUCCEEDED, FAILED, CANCELLED |
 | `step` | CLONE, WARM, BUILD, PUSH, DEPLOY — current step, or the failing one |
 | `git_url`, `subfolder`, `port` | **snapshot** taken when queued |
-| `commit_sha`, `image` | results |
+| `commit_sha`, `image` | results; `image` is recorded as soon as PUSH succeeds, so a build that fails in DEPLOY still names its (pushed) image |
 | `queued_at`, `started_at`, `finished_at` | |
 | `error` | user-facing message, max 2000 chars |
 
-App status is **computed, never stored**: latest build QUEUED/RUNNING → `BUILDING`,
-FAILED → `FAILED`; from stage 8 the Deployment's readiness gives `STARTING` / `RUNNING` /
-`DOWN`; never built → `NOT_DEPLOYED`.
+App status is **computed, never stored** (`AppService.status`), from the latest build and the
+runtime state k3s reports, first match wins:
+
+| Latest build | k3s runtime | App status |
+|---|---|---|
+| QUEUED / RUNNING | any | `BUILDING` |
+| other | UNREACHABLE | `UNKNOWN` |
+| other | RUNNING (≥ 1 pod ready) | `RUNNING` — also after a failed build: the previous version serves |
+| FAILED | STARTING / DOWN / NOT_DEPLOYED | `FAILED` |
+| SUCCEEDED / CANCELLED / none | STARTING / DOWN / NOT_DEPLOYED | same name |
+
+Runtime state (`RuntimeStatusService.evaluate`): no Deployment → `NOT_DEPLOYED`; a ready pod →
+`RUNNING`; 0 replicas, progress deadline exceeded, or a live pod that crashed / can't pull
+(`PodDiagnostics.fatalReason`, restarts > 0, phase Failed/Succeeded) → `DOWN`; otherwise
+`STARTING`. Pods shutting down (old ones during a rollout) don't count.
 
 Schema: `spring.jpa.hibernate.ddl-auto=update` for now (switch to Flyway once it settles).
 
@@ -153,17 +170,24 @@ Schema: `spring.jpa.hibernate.ddl-auto=update` for now (switch to Flyway once it
 | Method | Path | Result | Stage |
 |---|---|---|---|
 | POST | `/api/apps` | register `{name, gitUrl, subfolder?, port?}` → 201 + Location; 400 field errors; 409 duplicate | 2 ✅ |
-| GET | `/api/apps` | list (by name) with `url`, `status`, `lastBuild` | 2 ✅ (status from k3s: 8) |
-| GET | `/api/apps/{name}` | one app; 404 | 2 ✅ |
+| GET | `/api/apps` | list (by name) with `url`, `status`, `lastBuild`, `runtime`; 2 k3s calls for all apps; k3s down → `UNKNOWN`, still 200 | 2/8 ✅ |
+| GET | `/api/apps/{name}` | one app; 404 | 2/8 ✅ |
 | DELETE | `/api/apps/{name}` | 204; 409 while a build is queued/running; deletes build history | 2/5 ✅ (k8s + files: 9) |
 | POST | `/api/apps/{name}/deploy` | 202 + `Location: /api/builds/{id}`; returns the already-queued build if there is one | 5 ✅ |
 | GET | `/api/apps/{name}/builds` | build history, newest first | 5 ✅ |
 | GET | `/api/builds/{id}` | status, step, commit, image, duration, error; 404 | 5 ✅ |
 | GET | `/api/builds/{id}/log` | log so far as `text/plain` | 5 ✅ |
 | GET | `/api/builds/{id}/logs` | **SSE**: `build` → `line` (id = line no.) → `end`; `Last-Event-ID` / `?from=N` | 6 ✅ |
-| GET | `/api/apps/{name}/logs?tail=200&follow=false` | pod logs; `follow=true` → SSE | 8 |
+| GET | `/api/apps/{name}/logs?tail=200&previous=false` | pod log as `text/plain`, header `X-Minipaas-Pod`; `previous=true`: last run of a crashed container; `tail` 1–10000 | 8 ✅ |
+| GET | `/api/apps/{name}/logs?follow=true&tail=200` | **SSE**: `pod` `{name, build}` → `line`… → `end` `{reason}`; no ids (not resumable) | 8 ✅ |
 
 Errors are `application/problem+json`; validation errors carry `errors: {field: message}`.
+Pod logs: no pod → 404; no log yet (container being created, no previous run) → 409 with
+Kubernetes' message; k3s unreachable → 503.
+
+`runtime` in the app JSON:
+`{state, image, ready, desired, message, pods: [{name, build, phase, ready, restarts, reason, stopping, createdAt}]}`
+— `message` explains STARTING / DOWN / UNREACHABLE (e.g. `pod demo-x: Running, CrashLoopBackOff, restarts 4`).
 
 ---
 
@@ -233,11 +257,32 @@ opens. Tested over real HTTP.
   answers; redeploy while curling every 0.2 s: 0 errors in 74 requests; app on the wrong port fails
   in DEPLOY with "readiness check connects to port 9090 … connection refused".
 
-### Stage 8 — Status and pod logs
-- `RuntimeStatusService`: Deployment readiness → `RUNNING` / `STARTING` / `DOWN` /
-  `NOT_DEPLOYED`, merged with the latest build in `AppService.status`.
-- `PodLogService`: tail (`getLog`) and follow (`watchLog` → SSE, same pattern as stage 6).
-- `GET /api/apps/{name}/logs?tail=&follow=`.
+### Stage 8 — Status and pod logs ✅
+- **Image after PUSH:** `PipelineListener` (`stepStarted` / `stepSucceeded`) replaces the step
+  consumer; the worker records commit + image on `stepSucceeded(PUSH)`.
+- `RuntimeStatusService`: `status(app)` (2 calls) and `statusOfAll()` (2 calls for all apps, by
+  label); never throws for a single app (→ `UNREACHABLE`). Merged in `AppService.status` (table
+  above); the app JSON gains `runtime`. New `AppStatus.UNKNOWN`.
+- `PodLogService`: picks the pod (live before stopping, ready before not ready, newest first;
+  with `previous`, crashed pods first), `tail` (4 MB cap; fabric8 can't combine the cap with
+  `previous`), `follow` (`watchLog`). `withReadyWaitTimeout(0)`: fabric8 would otherwise wait for
+  the pod to be ready before reading the log, which is useless for a crashing app.
+- `PodLogStreamer`: per client a reader and a sender virtual thread, heartbeats detect clients
+  that left (then the Kubernetes stream is closed), 8 KB line cap, max 12 h per stream. `end`
+  carries the reason (container stopped / pod replaced, the error Kubernetes reported, or
+  shutdown). As a `SmartLifecycle` it ends open streams before the web server's graceful shutdown.
+- `KubernetesConfig`: 1 retry, 3 s connect timeout (see findings).
+- Tests (206 + 9 on k3s): merge table, runtime evaluation, pod choice, API (runtime JSON, list with
+  k3s down, log errors), SSE over HTTP with a fake `LogWatch` (lines, end reasons, client leaving,
+  shutdown); `RuntimeAndLogsK8sTest` (namespace `minipaas-it-rt`): not deployed, running + tail +
+  live access-log line, crash → DOWN + previous log, never ready → STARTING. Spring tests mock
+  `RuntimeStatusService`, so `mvn verify` never touches the real cluster. The SSE test client is
+  now shared (`web/SseTestClient`), also used by `BuildLogSseTest`.
+- Checked against the running backend: `hello` RUNNING with pod and build; tail with pod header;
+  following `hello` across a redeploy showed the old pod's graceful shutdown, then `end`; build
+  in progress → BUILDING; stopping the backend with a follow stream open took 0.46 s and the
+  client got `end` "MiniPaaS is shutting down"; with an unreachable API server the list answers in
+  ~0.1 s with every app `UNKNOWN`, logs → 503.
 
 ### Stage 9 — Delete and cancel
 - Cancel queued builds (mark CANCELLED + `hub.close(id)` so SSE clients get `end`), cancel
@@ -255,6 +300,16 @@ refusing to run if the internet is reachable (like `offline-build-test.sh`); run
 ---
 
 ## Findings and gotchas
+
+- **fabric8 retries ~20 s by default.** With k3s down, each request was retried 10 times with
+  exponential backoff: the app list took 19 s. Now 1 retry + 3 s connect timeout → ~0.1 s. Trade-off:
+  a short API blip during a deploy's rollout wait now fails the deploy instead of being retried.
+- **A deleted namespace can linger.** An aborted k8s test run left `minipaas-it` with old objects;
+  the next run reused them (stale "progress deadline exceeded"). Both k8s test classes now delete
+  their namespace and wait until it is gone before starting. (`kubectl get ns` AGE is the time since
+  creation, not since deletion started.)
+- **fabric8 waits for pod readiness before reading logs** (5 s by default) — set
+  `withReadyWaitTimeout(0)`, or a crash-looping app's log takes 5 s per request.
 
 - **Ready ≠ reachable.** For ~1 s after the pod is ready Traefik still answers
   `no available server` (it hasn't seen the endpoints). Hence `RouteCheck` before "Live at".
@@ -310,9 +365,9 @@ refusing to run if the internet is reachable (like `offline-build-test.sh`); run
 
 ```bash
 cd ~/minipaas/backend
-mvn clean verify                                   # unit + Spring tests (166), no Docker/k3s needed
+mvn clean verify                                   # unit + Spring tests (206), no Docker/k3s needed
 mvn verify -Dtest.excludedGroups= -Dgroups=docker  # DockerPipelineTest: real clone/warm/build/push
-mvn verify -Dtest.excludedGroups= -Dgroups=k8s     # KubeDeployerTest: real deploys on k3s (~45 s)
+mvn verify -Dtest.excludedGroups= -Dgroups=k8s     # KubeDeployerTest + RuntimeAndLogsK8sTest on k3s (~1 min)
 java -jar target/minipaas-backend-0.1.0-SNAPSHOT.jar
 ```
 
@@ -321,7 +376,8 @@ committed `~/minipaas` repo. They leave tags in the registry repositories `pipel
 `pipeline-it-template`; local copies can be removed with
 `docker images 'localhost:5000/pipeline-it*' -q | xargs -r docker rmi`.
 k8s tests need k3s, Traefik on port 80, `localhost:5000/test:v1` in the registry (nginx, from
-SETUP.md) and Docker for the crash test (pushes `localhost:5000/minipaas-it-crash:b1`).
+SETUP.md) and Docker for the crash tests (push `localhost:5000/minipaas-it-crash:b1` / `:b2`).
+They use the namespaces `minipaas-it` and `minipaas-it-rt` and delete them afterwards.
 
 Reset local state: stop the backend, `rm -rf ~/minipaas/data`.
 
@@ -334,5 +390,8 @@ ID=$(curl -s -X POST localhost:8080/api/apps/demo/deploy | grep -oE '"id":[0-9]+
 curl -N localhost:8080/api/builds/$ID/logs          # live log, ends with the build
 curl -s localhost:8080/api/apps/demo
 curl http://demo.localhost                          # after the build: SUCCEEDED, step DEPLOY
+curl -s localhost:8080/api/apps/demo                # status RUNNING, runtime.pods
+curl -s 'localhost:8080/api/apps/demo/logs?tail=20' # the app's own log
+curl -N 'localhost:8080/api/apps/demo/logs?follow=true&tail=5'   # live, ends with the pod
 kubectl -n minipaas get deploy,svc,ingress,pods
 ```

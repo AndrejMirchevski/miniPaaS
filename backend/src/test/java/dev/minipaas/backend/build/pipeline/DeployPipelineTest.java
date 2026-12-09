@@ -44,13 +44,25 @@ class DeployPipelineTest {
     void runsStepsInOrderReportsProgressAndDeletesWorkspace() throws Exception {
         Path ws = tmp.resolve("work/1");
         List<BuildStep> progress = new ArrayList<>();
+        List<BuildStep> succeeded = new ArrayList<>();
         new DeployPipeline(List.of(step(BuildStep.CLONE, false), step(BuildStep.WARM, false),
                 step(BuildStep.BUILD, false), step(BuildStep.PUSH, false), step(BuildStep.DEPLOY, false)))
-                .run(context(1, "demo", "file:///x", ".", ws, log), progress::add);
+                .run(context(1, "demo", "file:///x", ".", ws, log), new PipelineListener() {
+                    @Override
+                    public void stepStarted(BuildStep step) {
+                        progress.add(step);
+                    }
+
+                    @Override
+                    public void stepSucceeded(BuildStep step, BuildContext ctx) {
+                        succeeded.add(step);
+                    }
+                });
 
         assertThat(executed).containsExactly("CLONE", "WARM", "BUILD", "PUSH", "DEPLOY");
         assertThat(progress).containsExactly(BuildStep.CLONE, BuildStep.WARM, BuildStep.BUILD, BuildStep.PUSH,
                 BuildStep.DEPLOY);
+        assertThat(succeeded).isEqualTo(progress);
         assertThat(log).contains("[minipaas] ==> CLONE", "[minipaas] ==> DEPLOY");
         assertThat(Files.exists(ws)).isFalse();
     }

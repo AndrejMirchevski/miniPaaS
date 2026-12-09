@@ -5,17 +5,15 @@ import static org.awaitility.Awaitility.await;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.doAnswer;
 
-import java.io.InputStream;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.time.Duration;
-import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.LinkedBlockingQueue;
-import java.util.concurrent.TimeUnit;
 
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -29,6 +27,8 @@ import org.springframework.test.context.bean.override.mockito.MockitoBean;
 
 import com.jayway.jsonpath.JsonPath;
 
+import dev.minipaas.backend.web.SseTestClient;
+import dev.minipaas.backend.web.SseTestClient.Event;
 import dev.minipaas.backend.app.App;
 import dev.minipaas.backend.app.AppRepository;
 import dev.minipaas.backend.build.log.BuildLogHub;
@@ -89,78 +89,9 @@ class BuildLogSseTest {
         http.close();
     }
 
-    // ---- a minimal SSE client ------------------------------------------------------
-
-    record Event(String name, String id, String data) {
-    }
-
-    /** Reads events on a background thread into a queue; "<closed>" marks the end of the stream. */
-    final class SseClient implements AutoCloseable {
-        final BlockingQueue<Event> events = new LinkedBlockingQueue<>();
-        final int status;
-        final InputStream body;
-
-        SseClient(long buildId, String lastEventId) throws Exception {
-            HttpRequest.Builder req = HttpRequest.newBuilder(
-                    URI.create("http://127.0.0.1:" + port + "/api/builds/" + buildId + "/logs"))
-                    .header("Accept", "text/event-stream");
-            if (lastEventId != null) {
-                req.header("Last-Event-ID", lastEventId);
-            }
-            HttpResponse<InputStream> r = http.send(req.build(), HttpResponse.BodyHandlers.ofInputStream());
-            status = r.statusCode();
-            body = r.body();
-            Thread.ofVirtual().start(this::read);
-        }
-
-        private void read() {
-            try (var reader = new java.io.BufferedReader(new java.io.InputStreamReader(body))) {
-                String name = null, id = null;
-                StringBuilder data = null;
-                for (String line; (line = reader.readLine()) != null;) {
-                    if (line.isEmpty()) {
-                        if (data != null) {
-                            events.add(new Event(name == null ? "message" : name, id, data.toString()));
-                        }
-                        name = id = null;
-                        data = null;
-                    } else if (!line.startsWith(":")) {
-                        int c = line.indexOf(':');
-                        String field = c < 0 ? line : line.substring(0, c);
-                        String value = c < 0 ? "" : line.substring(c + 1).replaceFirst("^ ", "");
-                        switch (field) {
-                            case "event" -> name = value;
-                            case "id" -> id = value;
-                            case "data" -> data = data == null ? new StringBuilder(value) : data.append('\n').append(value);
-                            default -> { }
-                        }
-                    }
-                }
-            } catch (Exception e) {
-                // closed by the test
-            }
-            events.add(new Event("<closed>", null, null));
-        }
-
-        Event next() throws InterruptedException {
-            Event e = events.poll(10, TimeUnit.SECONDS);
-            assertThat(e).as("expected another SSE event").isNotNull();
-            return e;
-        }
-
-        /** All events until the server closes the stream. */
-        List<Event> rest() throws InterruptedException {
-            List<Event> all = new ArrayList<>();
-            for (Event e = next(); !e.name().equals("<closed>"); e = next()) {
-                all.add(e);
-            }
-            return all;
-        }
-
-        @Override
-        public void close() throws Exception {
-            body.close();
-        }
+    private SseTestClient sse(long buildId, String lastEventId) throws Exception {
+        return new SseTestClient(http, "http://127.0.0.1:" + port + "/api/builds/" + buildId + "/logs",
+                lastEventId == null ? Map.of() : Map.of("Last-Event-ID", lastEventId));
     }
 
     private long deploy(String app) {
@@ -187,7 +118,7 @@ class BuildLogSseTest {
         script.addAll(List.of("one", "two", DONE));
         awaitStatus(id, BuildStatus.SUCCEEDED);
 
-        try (SseClient sse = new SseClient(id, null)) {
+        try (SseTestClient sse = sse(id, null)) {
             assertThat(sse.status).isEqualTo(200);
             Event first = sse.next();
             assertThat(first.name()).isEqualTo("build");
@@ -210,7 +141,7 @@ class BuildLogSseTest {
         awaitStatus(id, BuildStatus.RUNNING);
         await().until(() -> hub.isLive(id));
 
-        try (SseClient sse = new SseClient(id, null)) {
+        try (SseTestClient sse = sse(id, null)) {
             assertThat(status(sse.next())).isEqualTo("RUNNING");
             assertThat(sse.next().data()).isEqualTo("[minipaas] Build " + id + " of 'demo' started");
             assertThat(sse.next().data()).isEqualTo("before connect");
@@ -229,7 +160,7 @@ class BuildLogSseTest {
         awaitStatus(blocker, BuildStatus.RUNNING);
         long id = deploy("demo");
 
-        try (SseClient sse = new SseClient(id, null)) {
+        try (SseTestClient sse = sse(id, null)) {
             assertThat(status(sse.next())).isEqualTo("QUEUED");
             await().until(() -> hub.subscriberCount(id) == 1); // waiting for the log to open
             script.add(DONE);                          // blocker finishes → demo starts
@@ -248,7 +179,7 @@ class BuildLogSseTest {
         script.addAll(List.of("two", "three", "four", DONE));
         awaitStatus(id, BuildStatus.SUCCEEDED);
 
-        try (SseClient sse = new SseClient(id, "2")) {
+        try (SseTestClient sse = sse(id, "2")) {
             sse.next(); // build
             List<Event> rest = sse.rest();
             assertThat(rest.getFirst().id()).isEqualTo("3");
@@ -261,7 +192,7 @@ class BuildLogSseTest {
         long id = deploy("demo");
         awaitStatus(id, BuildStatus.RUNNING);
         await().until(() -> hub.isLive(id));
-        SseClient sse = new SseClient(id, null);
+        SseTestClient sse = sse(id, null);
         sse.next(); // build
         await().until(() -> hub.subscriberCount(id) == 1);
 
@@ -280,7 +211,7 @@ class BuildLogSseTest {
         long blocker = deploy("other");
         awaitStatus(blocker, BuildStatus.RUNNING);
         long id = deploy("demo"); // stays queued: no log lines will ever reveal the dead client
-        SseClient sse = new SseClient(id, null);
+        SseTestClient sse = sse(id, null);
         sse.next();
         await().until(() -> hub.subscriberCount(id) == 1);
         sse.close();
@@ -312,7 +243,7 @@ class BuildLogSseTest {
         long blocker = deploy("other");
         awaitStatus(blocker, BuildStatus.RUNNING);
         long id = deploy("demo");
-        try (SseClient sse = new SseClient(id, null)) {
+        try (SseTestClient sse = sse(id, null)) {
             assertThat(status(sse.next())).isEqualTo("QUEUED");
             await().until(() -> hub.subscriberCount(id) == 1);
             // what cancelling a queued build will do (stage 9): mark it and close its (unopened) log

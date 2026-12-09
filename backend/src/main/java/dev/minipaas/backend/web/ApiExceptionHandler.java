@@ -19,6 +19,9 @@ import dev.minipaas.backend.app.AppBusyException;
 import dev.minipaas.backend.app.AppNotFoundException;
 import dev.minipaas.backend.app.InvalidAppException;
 import dev.minipaas.backend.build.BuildNotFoundException;
+import dev.minipaas.backend.k8s.KubernetesUnreachableException;
+import dev.minipaas.backend.k8s.NoPodException;
+import dev.minipaas.backend.k8s.PodLogUnavailableException;
 
 /**
  * Maps errors to RFC 9457 problem responses ({@code application/problem+json}).
@@ -41,14 +44,25 @@ public class ApiExceptionHandler extends ResponseEntityExceptionHandler {
         return validationProblem(ex.errors());
     }
 
-    @ExceptionHandler({ AppNotFoundException.class, BuildNotFoundException.class })
+    @ExceptionHandler(InvalidParameterException.class)
+    public ProblemDetail invalidParameter(InvalidParameterException ex) {
+        return validationProblem(Map.of(ex.parameter(), ex.getMessage()));
+    }
+
+    @ExceptionHandler({ AppNotFoundException.class, BuildNotFoundException.class, NoPodException.class })
     public ProblemDetail notFound(RuntimeException ex) {
         return problem(HttpStatus.NOT_FOUND, "Not found", ex.getMessage());
     }
 
-    @ExceptionHandler({ AppAlreadyExistsException.class, AppBusyException.class })
+    @ExceptionHandler({ AppAlreadyExistsException.class, AppBusyException.class, PodLogUnavailableException.class })
     public ProblemDetail conflict(RuntimeException ex) {
         return problem(HttpStatus.CONFLICT, "Conflict", ex.getMessage());
+    }
+
+    @ExceptionHandler(KubernetesUnreachableException.class)
+    public ProblemDetail kubernetesUnreachable(KubernetesUnreachableException ex) {
+        return problem(HttpStatus.SERVICE_UNAVAILABLE, "Kubernetes unavailable",
+                ex.getMessage() + " (is k3s running? systemctl status k3s)");
     }
 
     private static ProblemDetail validationProblem(Map<String, String> errors) {

@@ -21,7 +21,6 @@ import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
-import java.util.function.Consumer;
 
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -40,6 +39,9 @@ import dev.minipaas.backend.app.App;
 import dev.minipaas.backend.app.AppRepository;
 import dev.minipaas.backend.build.pipeline.BuildContext;
 import dev.minipaas.backend.build.pipeline.DeployPipeline;
+import dev.minipaas.backend.build.pipeline.PipelineListener;
+import dev.minipaas.backend.k8s.AppRuntime;
+import dev.minipaas.backend.k8s.RuntimeStatusService;
 import dev.minipaas.backend.build.pipeline.PipelineTestAccess;
 import dev.minipaas.backend.build.pipeline.StepFailedException;
 import dev.minipaas.backend.config.MinipaasProperties;
@@ -67,8 +69,12 @@ class BuildFlowTest {
     @MockitoBean
     DeployPipeline pipeline;
 
+    /** Never ask the real cluster from these tests: nothing is deployed. */
+    @MockitoBean
+    RuntimeStatusService runtime;
+
     interface Script {
-        void run(BuildContext ctx, Consumer<BuildStep> onStep) throws Exception;
+        void run(BuildContext ctx, PipelineListener onStep) throws Exception;
     }
 
     /** What the fake pipeline does; set per test. Default: a quick successful build. */
@@ -77,7 +83,7 @@ class BuildFlowTest {
 
     static final Script SUCCESS = (ctx, onStep) -> {
         for (BuildStep s : List.of(BuildStep.CLONE, BuildStep.WARM, BuildStep.BUILD, BuildStep.PUSH)) {
-            onStep.accept(s);
+            onStep.stepStarted(s);
             ctx.info("doing " + s);
         }
         PipelineTestAccess.setResult(ctx, "a".repeat(40), "localhost:5000/" + ctx.appName() + ":b" + ctx.buildId());
@@ -88,6 +94,9 @@ class BuildFlowTest {
         builds.deleteAll();
         apps.deleteAll();
         script = SUCCESS;
+        org.mockito.Mockito.when(runtime.status(org.mockito.ArgumentMatchers.anyString()))
+                .thenReturn(AppRuntime.notDeployed());
+        org.mockito.Mockito.when(runtime.statusOfAll()).thenReturn(java.util.Map.of());
         doAnswer(inv -> {
             script.run(inv.getArgument(0), inv.getArgument(1));
             return null;
@@ -123,8 +132,8 @@ class BuildFlowTest {
         await().atMost(Duration.ofSeconds(10)).until(() -> statusOf(id) == expected);
     }
 
-    private void blockUntilReleased(Consumer<BuildStep> onStep, BuildStep step) throws InterruptedException {
-        onStep.accept(step);
+    private void blockUntilReleased(PipelineListener onStep, BuildStep step) throws InterruptedException {
+        onStep.stepStarted(step);
         assertThat(release.await(10, TimeUnit.SECONDS)).isTrue();
     }
 
@@ -153,7 +162,7 @@ class BuildFlowTest {
                 .andExpect(content().string(org.hamcrest.Matchers.stringContainsInOrder(
                         "Build " + id + " of 'demo' started", "doing CLONE", "doing PUSH", "SUCCEEDED")));
         mvc.perform(get("/api/apps/demo"))
-                .andExpect(jsonPath("$.status").value("NOT_DEPLOYED")) // deploying to k3s comes in stage 7
+                .andExpect(jsonPath("$.status").value("NOT_DEPLOYED")) // the fake pipeline deploys nothing
                 .andExpect(jsonPath("$.lastBuild.id").value(id))
                 .andExpect(jsonPath("$.lastBuild.status").value("SUCCEEDED"));
     }
@@ -224,8 +233,8 @@ class BuildFlowTest {
     @Test
     void failedStepIsRecordedWithStepAndMessage() throws Exception {
         script = (ctx, onStep) -> {
-            onStep.accept(BuildStep.CLONE);
-            onStep.accept(BuildStep.BUILD);
+            onStep.stepStarted(BuildStep.CLONE);
+            onStep.stepStarted(BuildStep.BUILD);
             throw new StepFailedException(BuildStep.BUILD, "docker build failed: 'docker' exited with code 1");
         };
         long id = deploy("demo");
@@ -240,9 +249,38 @@ class BuildFlowTest {
     }
 
     @Test
+    void imageIsRecordedOncePushSucceededEvenIfDeployFails() throws Exception {
+        script = (ctx, onStep) -> {
+            onStep.stepStarted(BuildStep.PUSH);
+            PipelineTestAccess.setResult(ctx, "b".repeat(40), "localhost:5000/demo:b" + ctx.buildId());
+            onStep.stepSucceeded(BuildStep.PUSH, ctx);
+            onStep.stepStarted(BuildStep.DEPLOY);
+            throw new StepFailedException(BuildStep.DEPLOY, "'demo' did not become ready");
+        };
+        long id = deploy("demo");
+        awaitStatus(id, BuildStatus.FAILED);
+        mvc.perform(get("/api/builds/" + id))
+                .andExpect(jsonPath("$.step").value("DEPLOY"))
+                .andExpect(jsonPath("$.commitSha").value("b".repeat(40)))
+                .andExpect(jsonPath("$.image").value("localhost:5000/demo:b" + id));
+    }
+
+    @Test
+    void failedBuildBeforePushHasNoImage() throws Exception {
+        script = (ctx, onStep) -> {
+            onStep.stepStarted(BuildStep.BUILD);
+            PipelineTestAccess.setResult(ctx, "c".repeat(40), "localhost:5000/demo:b" + ctx.buildId());
+            throw new StepFailedException(BuildStep.BUILD, "docker build failed");
+        };
+        long id = deploy("demo");
+        awaitStatus(id, BuildStatus.FAILED);
+        mvc.perform(get("/api/builds/" + id)).andExpect(jsonPath("$.image").doesNotExist());
+    }
+
+    @Test
     void unexpectedExceptionFailsTheBuildAndTheWorkerKeepsGoing() throws Exception {
         script = (ctx, onStep) -> {
-            onStep.accept(BuildStep.CLONE);
+            onStep.stepStarted(BuildStep.CLONE);
             throw new IllegalStateException("boom");
         };
         long id = deploy("demo");

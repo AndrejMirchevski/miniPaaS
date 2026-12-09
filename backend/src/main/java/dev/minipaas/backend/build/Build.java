@@ -91,6 +91,11 @@ public class Build {
         this.step = step;
     }
 
+    void pushed(String commitSha, String image) {
+        this.commitSha = commitSha;
+        this.image = image;
+    }
+
     void succeed(String commitSha, String image, Instant now) {
         status = BuildStatus.SUCCEEDED;
         this.commitSha = commitSha;

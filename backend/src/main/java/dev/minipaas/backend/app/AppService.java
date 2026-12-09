@@ -16,6 +16,7 @@ import dev.minipaas.backend.app.dto.CreateAppRequest;
 import dev.minipaas.backend.build.Build;
 import dev.minipaas.backend.build.BuildRepository;
 import dev.minipaas.backend.build.BuildStatus;
+import dev.minipaas.backend.k8s.AppRuntime;
 
 @Service
 @Transactional(readOnly = true)
@@ -76,14 +77,32 @@ public class AppService {
     }
 
     /**
-     * From the latest build for now; stage 8 adds the Deployment's readiness on k3s.
-     * Until stage 7 deploys anything, a successful build only means "image pushed".
+     * Merges the latest build with what k3s says, in this order:
+     * <ol>
+     * <li>a build is queued or running → BUILDING</li>
+     * <li>k3s unreachable → UNKNOWN</li>
+     * <li>a pod is ready → RUNNING (even if the latest build failed: the previous version serves)</li>
+     * <li>the latest build failed → FAILED</li>
+     * <li>otherwise k3s decides: NOT_DEPLOYED, STARTING or DOWN</li>
+     * </ol>
      */
-    public AppStatus status(App app, Optional<Build> latest) {
-        return latest.map(b -> switch (b.getStatus()) {
-            case QUEUED, RUNNING -> AppStatus.BUILDING;
-            case FAILED -> AppStatus.FAILED;
-            case SUCCEEDED, CANCELLED -> AppStatus.NOT_DEPLOYED;
-        }).orElse(AppStatus.NOT_DEPLOYED);
+    public static AppStatus status(Optional<Build> latest, AppRuntime runtime) {
+        if (latest.isPresent() && latest.get().getStatus().isActive()) {
+            return AppStatus.BUILDING;
+        }
+        return switch (runtime.state()) {
+            case UNREACHABLE -> AppStatus.UNKNOWN;
+            case RUNNING -> AppStatus.RUNNING;
+            default -> {
+                if (latest.isPresent() && latest.get().getStatus() == BuildStatus.FAILED) {
+                    yield AppStatus.FAILED;
+                }
+                yield switch (runtime.state()) {
+                    case STARTING -> AppStatus.STARTING;
+                    case DOWN -> AppStatus.DOWN;
+                    default -> AppStatus.NOT_DEPLOYED;
+                };
+            }
+        };
     }
 }

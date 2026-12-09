@@ -4,7 +4,6 @@ import java.io.IOException;
 import java.nio.file.Files;
 import java.time.Duration;
 import java.util.List;
-import java.util.function.Consumer;
 
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Component;
@@ -31,11 +30,11 @@ public class DeployPipeline {
     }
 
     /**
-     * @param onStep called before each step starts (to record progress)
+     * @param listener told before each step starts and after it succeeded
      * @throws StepFailedException  a step failed; nothing after it ran
      * @throws InterruptedException the build was cancelled
      */
-    public void run(BuildContext ctx, Consumer<BuildStep> onStep) throws StepFailedException, InterruptedException {
+    public void run(BuildContext ctx, PipelineListener listener) throws StepFailedException, InterruptedException {
         long started = System.nanoTime();
         try {
             Files.createDirectories(ctx.workspace());
@@ -43,11 +42,12 @@ public class DeployPipeline {
                 if (Thread.currentThread().isInterrupted()) {
                     throw new InterruptedException("build cancelled");
                 }
-                onStep.accept(step.step());
+                listener.stepStarted(step.step());
                 ctx.info("==> " + step.step());
                 long t = System.nanoTime();
                 step.execute(ctx);
                 ctx.info("<== " + step.step() + " done in " + seconds(t));
+                listener.stepSucceeded(step.step(), ctx);
             }
             ctx.info("Pipeline finished in " + seconds(started) + ": " + ctx.image()
                     + (ctx.commitSha() == null ? "" : " (commit " + ctx.commitSha().substring(0, 7) + ")"));

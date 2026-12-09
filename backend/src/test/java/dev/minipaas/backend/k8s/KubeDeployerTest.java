@@ -51,6 +51,18 @@ class KubeDeployerTest {
         client = new KubernetesClientBuilder().build();
         assertThat(client.nodes().list().getItems()).as("k3s node").isNotEmpty();
         manifests = new KubeManifests(KubeManifestsTest.props(NAMESPACE));
+        removeNamespace(client, NAMESPACE);
+    }
+
+    /**
+     * Deletes a leftover test namespace (from an aborted run) and waits until it is gone:
+     * objects in a namespace that is still terminating would be reused or refused.
+     */
+    static void removeNamespace(KubernetesClient client, String namespace) {
+        client.namespaces().withName(namespace).delete();
+        org.awaitility.Awaitility.await("namespace " + namespace + " deleted")
+                .atMost(Duration.ofMinutes(2)).pollInterval(Duration.ofMillis(500))
+                .until(() -> client.namespaces().withName(namespace).get() == null);
     }
 
     @AfterAll

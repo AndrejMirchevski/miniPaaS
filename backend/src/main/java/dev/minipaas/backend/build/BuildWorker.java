@@ -23,6 +23,7 @@ import dev.minipaas.backend.build.log.BuildLogHub;
 import dev.minipaas.backend.build.pipeline.BuildContext;
 import dev.minipaas.backend.build.pipeline.DeployPipeline;
 import dev.minipaas.backend.build.pipeline.FileTrees;
+import dev.minipaas.backend.build.pipeline.PipelineListener;
 import dev.minipaas.backend.build.pipeline.StepFailedException;
 import dev.minipaas.backend.config.MinipaasProperties;
 
@@ -120,9 +121,20 @@ public class BuildWorker {
         BuildStep[] current = { null };
         try {
             ctx.info("Build " + buildId + " of '" + ctx.appName() + "' started");
-            pipeline.run(ctx, step -> {
-                current[0] = step;
-                builds.markStep(buildId, step);
+            pipeline.run(ctx, new PipelineListener() {
+                @Override
+                public void stepStarted(BuildStep step) {
+                    current[0] = step;
+                    builds.markStep(buildId, step);
+                }
+
+                @Override
+                public void stepSucceeded(BuildStep step, BuildContext c) {
+                    if (step == BuildStep.PUSH) {
+                        // the image exists in the registry now, even if DEPLOY fails
+                        builds.markPushed(buildId, c.commitSha(), c.image());
+                    }
+                }
             });
             builds.markSucceeded(buildId, ctx.commitSha(), ctx.image());
             ctx.info("SUCCEEDED");

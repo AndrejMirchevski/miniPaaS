@@ -74,6 +74,12 @@ public class BuildService {
         get(id).enterStep(step);
     }
 
+    /** PUSH succeeded: the image is in the registry, whatever happens in DEPLOY. */
+    @Transactional
+    public void markPushed(long id, String commitSha, String image) {
+        get(id).pushed(commitSha, image);
+    }
+
     @Transactional
     public void markSucceeded(long id, String commitSha, String image) {
         get(id).succeed(commitSha, image, now());
