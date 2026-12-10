@@ -1,7 +1,8 @@
 # MiniPaaS dashboard — plan
 
-A web dashboard for the finished backend (docs/BACKEND_PLAN.md, stages 1–10). Status: **plan,
-waiting for OK** — nothing is implemented yet.
+A web dashboard for the finished backend (docs/BACKEND_PLAN.md, stages 1–10). Status: **built**:
+apps list, new-app form and app page are implemented and tested in Firefox against k3s. Where
+the implementation differs from this plan, see [Built: differences from the plan](#built-differences-from-the-plan).
 
 ## Constraints
 
@@ -58,7 +59,8 @@ page script stays small. Shared code is imported as modules. Estimated ~1 500 li
   | DOWN, UNKNOWN, NOT_DEPLOYED, CANCELLED | grey |
 
 - Responsive: the apps table becomes stacked cards below ~760 px; the app page goes from two
-  columns (log | runtime + history) to one.
+  columns (log | runtime + history) to one below 960 px, so a 1024×768 projector still gets
+  two columns (also with "A+").
 - Times: "3 min ago", absolute local time in the `title` tooltip; refreshed on every poll.
 
 ## Error handling (api.js)
@@ -227,7 +229,45 @@ Start: `cd backend && mvn -q clean package -DskipTests && java -jar target/*.jar
         phone width → cards layout.
 18. [ ] Firefox and Chromium.
 
-## Decisions to confirm
+App page, tested in headless Firefox (2026-12-10): 4, 5, 6, 7 (cancel forced during DEPLOY),
+10, 11, 15, 16, 17 (1024×768 with and without "A+", phone width). Not yet tested there: 8, 9,
+12, 13, 14, Chromium.
+
+## Built: differences from the plan
+
+What was built differs from the sections above in these points:
+
+- **New-app validation** (step 2) needed one backend change after all: `POST /api/apps` now
+  reports *every* invalid field in `errors` at once (before, only the first), so the form can
+  mark all of them in one go.
+- **"Live at <url>"** after a SUCCEEDED build is shown only when that build is the app's latest
+  and the app is RUNNING. Otherwise: "Deployed successfully", plus why it isn't live (a newer
+  build replaced it, or the app isn't running, e.g. its Deployment was removed).
+- **Pods table** in the runtime card has three columns: pod (name without the `<app>-` prefix,
+  "stopping" tag, then age · restarts and the reason below it), build #, state (phase + ✓/✗).
+  This keeps it inside the narrow side column.
+- **Two columns down to 960 px** (plan: ~1100). The side column shrinks with the window
+  (`clamp(17rem, 34%, 24rem)`).
+- **Build history** shows the open build's newest state from its live stream, so its row
+  doesn't lag behind the log (e.g. "in DEPLOY" while the list still says CLONE).
+- **QUEUED → RUNNING** is detected from the first `==> STEP` line of the stream, since the
+  `build` event at the start of the stream still says QUEUED.
+
+### Firefox workaround: don't close an EventSource inside its `end` handler
+
+Both streams end with an `end` event, after which the client must close the EventSource
+(otherwise it reconnects). Calling `es.close()` **inside** the `end` handler made Firefox
+drop the *other* open stream a few seconds later: the pod log stream failed with "The
+connection … was interrupted while the page was loading" and the backend logged a broken
+pipe, instead of the pod stream's own `end`. It happened only with a build stream and a pod
+stream open at the same time (the normal case on the app page while deploying with Follow on);
+curl and a single stream were fine.
+
+Workaround (`js/stream.js`, `closeAfterEnd()`): on `end`, mark the stream finished (no handler
+runs after that) and close it on the `error` event that EventSource fires when the server
+completes the response, or after 1.5 s at the latest.
+
+## Decisions (confirmed)
 
 1. Separate HTML pages (not a single-page app with a router).
 2. New-app form: "Deploy right away" checkbox, on by default.

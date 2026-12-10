@@ -11,9 +11,9 @@ so it can be demoed offline.
 > **Status:** the environment and the build → deploy pipeline are set up and tested
 > (online and with the network cable unplugged). The Spring Boot backend (`backend/`) works
 > end to end: register an app, deploy it from Git (clone → build → push → k3s), live build and
-> pod logs over SSE, app status from k3s, cancel builds, delete apps. Next: an offline
-> end-to-end test of the API, then the dashboard. Plan and progress:
-> [docs/BACKEND_PLAN.md](docs/BACKEND_PLAN.md).
+> pod logs over SSE, app status from k3s, cancel builds, delete apps; tested end to end offline.
+> The web dashboard is built on top of it (see [Dashboard](#dashboard)). Plans and progress:
+> [docs/BACKEND_PLAN.md](docs/BACKEND_PLAN.md), [docs/DASHBOARD_PLAN.md](docs/DASHBOARD_PLAN.md).
 
 ## Architecture
 
@@ -46,13 +46,16 @@ so it can be demoed offline.
 | **k3s** | Runs each app as a Deployment + Service + Ingress. Node IP pinned to a dummy interface (`minipaas0`, `10.200.0.1`) so the cluster doesn't depend on the LAN. |
 | **Traefik** | k3s's built-in ingress controller; maps `<app>.localhost` to the app's Service. |
 | **Backend** (`backend/`) | Spring Boot (Java 21, Maven) + fabric8 Kubernetes client + JGit; drives the steps above through a REST API on `127.0.0.1:8080`. |
+| **Dashboard** | Plain HTML/CSS/JS served by the backend at `http://127.0.0.1:8080/`; uses the same REST API. |
 
 ## Repository layout
 
 ```
 backend/                      MiniPaaS backend (Spring Boot), see docs/BACKEND_PLAN.md
+  src/main/resources/static/  the dashboard (HTML, CSS, JS modules), see docs/DASHBOARD_PLAN.md
 demo-app/                     Spring Boot 4.2 demo app (+ the MiniPaaS Java Dockerfile)
 docs/BACKEND_PLAN.md          backend design, API, stages, findings
+docs/DASHBOARD_PLAN.md        dashboard design, pages, differences from the plan, test checklist
 scripts/
   install-buildx.sh           sudo: install docker-buildx (BuildKit)
   fast-network-online.sh      sudo: network-online.target in ≤10 s when offline (for Docker)
@@ -90,6 +93,27 @@ systemctl is-active docker k3s          # active, active
 kubectl get nodes                       # Ready
 curl -s http://localhost:5000/v2/_catalog
 ```
+
+## Dashboard
+
+The backend serves a web dashboard on the same port as its API. Start the backend and open it:
+
+```bash
+cd backend && mvn -q clean package -DskipTests
+java -jar target/*.jar
+# then open http://127.0.0.1:8080/ in a browser
+```
+
+- **Apps** (`/`): all apps with status, URL and last build; refreshes every 3 s.
+- **New app** (`/new.html`): name, Git URL (`https://…` or `file:///…`), optional subfolder and
+  port; "Deploy right away" starts the first build.
+- **App page** (`/app.html?name=<app>`): Deploy / Delete, the live build log with the
+  CLONE → WARM → BUILD → PUSH → DEPLOY steps and Cancel, build history (click a build to replay
+  its log), the app's pod log (Follow for live), and the runtime state from k3s.
+
+It needs no internet: no CDN, web fonts or external assets (`DashboardTest` checks this).
+For a projector, the **A+** button in the header switches to large text; the app page keeps
+two columns down to 1024 px wide. Tested in Firefox.
 
 ## Offline end-to-end test
 

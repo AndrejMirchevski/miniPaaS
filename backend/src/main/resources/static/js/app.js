@@ -250,7 +250,7 @@ function renderRuntime(rt) {
 function podsTable(pods, now) {
   return h("div", { class: "table-wrap" },
     h("table", { class: "mini-table pods" },
-      h("thead", {}, h("tr", {}, ["Pod", "Build", "Phase", "Ready"].map((t) => h("th", {}, t)))),
+      h("thead", {}, h("tr", {}, ["Pod", "Build", "State"].map((t) => h("th", {}, t)))),
       h("tbody", {}, pods.map((p) => h("tr", { class: p.stopping ? "stopping" : null },
         h("td", {},
           h("code", { class: "pod-name", title: p.name }, shortPod(p.name)),
@@ -261,9 +261,10 @@ function podsTable(pods, now) {
             h("span", { class: p.restarts > 0 ? "bad" : null }, `${p.restarts} ${p.restarts === 1 ? "restart" : "restarts"}`)),
           p.reason ? h("div", { class: "pod-reason" }, p.reason) : null),
         h("td", {}, p.build ? `#${p.build}` : "—"),
-        h("td", {}, p.phase || "?"),
-        h("td", { class: p.ready ? "ok" : "bad", title: p.ready ? "ready" : "not ready" },
-          p.ready ? "✓" : "✗", h("span", { class: "sr-only" }, p.ready ? " ready" : " not ready")))))));
+        h("td", { class: "pod-state", title: p.ready ? "ready" : "not ready" },
+          p.phase || "?", " ",
+          h("span", { class: p.ready ? "ok" : "bad", "aria-hidden": "true" }, p.ready ? "✓" : "✗"),
+          h("span", { class: "sr-only" }, p.ready ? " (ready)" : " (not ready)")))))));
 }
 
 /** demo-7d9f8c6b5-x2x4z → …7d9f8c6b5-x2x4z when the app name prefix is obvious. */
