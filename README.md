@@ -9,8 +9,11 @@ manages the apps. Everything runs on a single Linux machine and works **without 
 so it can be demoed offline.
 
 > **Status:** the environment and the build → deploy pipeline are set up and tested
-> (online and with the network cable unplugged). The Spring Boot backend and the dashboard
-> are next.
+> (online and with the network cable unplugged). The Spring Boot backend (`backend/`) works
+> end to end: register an app, deploy it from Git (clone → build → push → k3s), live build and
+> pod logs over SSE, app status from k3s, cancel builds, delete apps. Next: an offline
+> end-to-end test of the API, then the dashboard. Plan and progress:
+> [docs/BACKEND_PLAN.md](docs/BACKEND_PLAN.md).
 
 ## Architecture
 
@@ -42,12 +45,14 @@ so it can be demoed offline.
 | **Registry `localhost:5000`** | Stores built images; k3s pulls from it over plain HTTP. |
 | **k3s** | Runs each app as a Deployment + Service + Ingress. Node IP pinned to a dummy interface (`minipaas0`, `10.200.0.1`) so the cluster doesn't depend on the LAN. |
 | **Traefik** | k3s's built-in ingress controller; maps `<app>.localhost` to the app's Service. |
-| **Backend** *(planned)* | Spring Boot (Java 21, Maven) + fabric8 Kubernetes client + JGit; drives the steps above. |
+| **Backend** (`backend/`) | Spring Boot (Java 21, Maven) + fabric8 Kubernetes client + JGit; drives the steps above through a REST API on `127.0.0.1:8080`. |
 
 ## Repository layout
 
 ```
+backend/                      MiniPaaS backend (Spring Boot), see docs/BACKEND_PLAN.md
 demo-app/                     Spring Boot 4.2 demo app (+ the MiniPaaS Java Dockerfile)
+docs/BACKEND_PLAN.md          backend design, API, stages, findings
 scripts/
   install-buildx.sh           sudo: install docker-buildx (BuildKit)
   fast-network-online.sh      sudo: network-online.target in ≤10 s when offline (for Docker)

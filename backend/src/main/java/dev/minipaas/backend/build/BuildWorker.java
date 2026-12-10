@@ -36,7 +36,9 @@ import dev.minipaas.backend.config.MinipaasProperties;
  * <p>Cancelling a running build interrupts the worker thread (that kills the build's process
  * tree, see {@code ProcessRunner}). The interrupt only lands while the pipeline runs, never
  * during the worker's own database writes: a connection can't be taken from the pool by an
- * interrupted thread. See {@link RunningBuild}.
+ * interrupted thread. See {@link RunningBuild}. Once the DEPLOY step has started, a build can no
+ * longer be cancelled (409): k3s is already rolling out the new version, and a cancel would only
+ * stop MiniPaaS from watching it. Only a shutdown still interrupts it.
  */
 @Component
 public class BuildWorker {
@@ -93,7 +95,7 @@ public class BuildWorker {
      * @return the build as it is now: CANCELLED, still RUNNING (didn't stop within {@code wait}),
      *         or another final state (it finished by itself meanwhile)
      * @throws BuildNotFoundException      unknown id
-     * @throws BuildNotCancellableException the build had already finished
+     * @throws BuildNotCancellableException the build had already finished, or is in DEPLOY
      */
     public Build cancel(long buildId, Duration wait) {
         BuildStatus before = builds.cancelQueued(buildId);
@@ -110,12 +112,14 @@ public class BuildWorker {
                 // registered before RUNNING was committed, unregistered after it ended: if it's
                 // not the current build, it has just finished
                 if (running != null && running.buildId == buildId) {
+                    if (!running.cancel()) {
+                        throw BuildNotCancellableException.deploying(buildId);
+                    }
                     log.info("cancelling running build {}", buildId);
-                    running.cancel();
                     running.awaitFinished(wait);
                 }
             }
-            default -> throw new BuildNotCancellableException(buildId, before);
+            default -> throw BuildNotCancellableException.finished(buildId, before);
         }
         return builds.get(buildId);
     }
@@ -133,7 +137,7 @@ public class BuildWorker {
             running = current;
         }
         if (running != null) {
-            running.cancel();
+            running.forceCancel(); // even in DEPLOY: don't wait for a whole rollout
         }
         executor.shutdown(); // queued tasks still run, but return at once (stopping)
         if (!executor.awaitTermination(STOP_WAIT.toSeconds(), TimeUnit.SECONDS)) {
@@ -204,7 +208,10 @@ public class BuildWorker {
             try {
                 pipeline.run(ctx, new PipelineListener() {
                     @Override
-                    public void stepStarted(BuildStep step) {
+                    public void stepStarted(BuildStep step) throws InterruptedException {
+                        if (step == BuildStep.DEPLOY) {
+                            running.startDeploy(); // from here on, cancel → 409
+                        }
                         current[0] = step;
                         running.uninterruptibly(() -> builds.markStep(buildId, step));
                     }
@@ -226,7 +233,7 @@ public class BuildWorker {
             ctx.info("FAILED in " + e.step() + ": " + e.getMessage());
             builds.markFinished(buildId, BuildStatus.FAILED, e.step(), ctx.commitSha(), e.getMessage());
         } catch (InterruptedException e) {
-            if (current[0] == BuildStep.DEPLOY) {
+            if (current[0] == BuildStep.DEPLOY) { // only on shutdown: a user cancel is refused in DEPLOY
                 ctx.info("Note: the new Deployment was already applied to k3s; Kubernetes keeps rolling it out "
                         + "(the previous pod, if any, serves until the new one is ready)");
             }
@@ -247,7 +254,9 @@ public class BuildWorker {
      * The build on the worker thread, and the gate for cancel interrupts: {@link #cancel()} only
      * interrupts while interrupts are allowed (the pipeline runs); otherwise the request waits
      * until they are allowed again ({@link #uninterruptibly}) or is dropped (after the pipeline).
-     * All methods but {@link #cancel()} and {@link #awaitFinished} run on the worker thread.
+     * Once {@link #startDeploy()} has run, {@link #cancel()} is refused; {@link #forceCancel()}
+     * (shutdown) still interrupts. All methods but {@link #cancel()}, {@link #forceCancel()} and
+     * {@link #awaitFinished} run on the worker thread.
      */
     static final class RunningBuild {
 
@@ -256,17 +265,40 @@ public class BuildWorker {
         private final CountDownLatch finished = new CountDownLatch(1);
         private boolean interruptible;   // guarded by this
         private boolean cancelRequested; // guarded by this
+        private boolean deploying;       // guarded by this
 
         RunningBuild(long buildId, Thread thread) {
             this.buildId = buildId;
             this.thread = thread;
         }
 
-        synchronized void cancel() {
+        /** A user's cancel. Returns false, and changes nothing, once the DEPLOY step has started. */
+        synchronized boolean cancel() {
+            if (deploying) {
+                return false;
+            }
+            forceCancel();
+            return true;
+        }
+
+        /** Shutdown: cancels in any step, DEPLOY included. */
+        synchronized void forceCancel() {
             cancelRequested = true;
             if (interruptible) {
                 thread.interrupt();
             }
+        }
+
+        /**
+         * The DEPLOY step is about to start: from now on {@link #cancel()} is refused.
+         *
+         * @throws InterruptedException a cancel came first; DEPLOY must not start
+         */
+        synchronized void startDeploy() throws InterruptedException {
+            if (cancelRequested) {
+                throw new InterruptedException("build cancelled before DEPLOY");
+            }
+            deploying = true;
         }
 
         synchronized void allowInterrupts() {

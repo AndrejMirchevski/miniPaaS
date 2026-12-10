@@ -61,6 +61,8 @@ separately.
    `QUEUED → RUNNING → SUCCEEDED / FAILED / CANCELLED`. Cancel: a queued build is marked
    CANCELLED (row lock against the worker starting it); a running one = interrupt the worker
    thread, but only while the pipeline runs, never during the worker's own DB writes.
+   **Once DEPLOY has started, cancel is refused (409)**: k3s is already rolling out the new
+   version, a cancel would only stop MiniPaaS from watching it. Only a shutdown still interrupts.
 9. **Storage:** `~/minipaas/data/` (git-ignored): `db/` (H2), `builds/<id>.log`,
    `work/<buildId>/` (clone, deleted after every build).
 10. **Safety:** DNS-label names + reserved names; Git URLs only `https://` / `file:///`,
@@ -184,7 +186,7 @@ Schema: `spring.jpa.hibernate.ddl-auto=update` for now (switch to Flyway once it
 | POST | `/api/apps/{name}/deploy` | 202 + `Location: /api/builds/{id}`; returns the already-queued build if there is one | 5 ✅ |
 | GET | `/api/apps/{name}/builds` | build history, newest first | 5 ✅ |
 | GET | `/api/builds/{id}` | status, step, commit, image, duration, error; 404 | 5 ✅ |
-| POST | `/api/builds/{id}/cancel` | queued → CANCELLED at once; running → interrupted, waits ≤ 10 s: 200 with the final build, 202 if still stopping; 409 if already finished; 404 | 9 ✅ |
+| POST | `/api/builds/{id}/cancel` | queued → CANCELLED at once; running → interrupted, waits ≤ 10 s: 200 with the final build, 202 if still stopping; 409 if already finished or the DEPLOY step has started; 404 | 9 ✅ |
 | GET | `/api/builds/{id}/log` | log so far as `text/plain` | 5 ✅ |
 | GET | `/api/builds/{id}/logs` | **SSE**: `build` → `line` (id = line no.) → `end`; `Last-Event-ID` / `?from=N` | 6 ✅ |
 | GET | `/api/apps/{name}/logs?tail=200&previous=false` | pod log as `text/plain`, header `X-Minipaas-Pod`; `previous=true`: last run of a crashed container; `tail` 1–10000 | 8 ✅ |
@@ -302,8 +304,14 @@ opens. Tested over real HTTP.
 - **Cancel** `POST /api/builds/{id}/cancel`: `BuildService.cancelQueued` locks the row
   (`SELECT … FOR UPDATE`; `markRunning` takes the same lock) — QUEUED → CANCELLED, then
   `hub.close(id)` so waiting SSE clients get `end`; the worker skips it. RUNNING → the worker's
-  `RunningBuild` interrupts the thread. Cancel during DEPLOY: the build log notes that the
-  Deployment was already applied and Kubernetes keeps rolling it out.
+  `RunningBuild` interrupts the thread.
+- **No cancel once DEPLOY has started** (added after stage 9): `RunningBuild.startDeploy()` runs
+  in `stepStarted(DEPLOY)` before the step is recorded. If a cancel came first, it throws
+  `InterruptedException` → CANCELLED in PUSH, nothing applied to k3s (`stepStarted` may now throw
+  it). After it, `cancel()` returns false → 409 "can no longer be cancelled: the DEPLOY step has
+  started …"; the build runs on. The decision is made under the gate's lock, so there is no race
+  between the HTTP thread and the worker. Shutdown uses `forceCancel()` and still interrupts DEPLOY;
+  only then does the build log note that the Deployment was already applied.
 - **Interrupt gate** (`BuildWorker.RunningBuild`): interrupts are allowed only while the pipeline
   runs; the worker's DB writes inside it (`markStep`, `markPushed`) run `uninterruptibly` and the
   interrupt is delivered right after; a cancel after the pipeline is dropped (the result stands).
@@ -317,8 +325,9 @@ opens. Tested over real HTTP.
 - **Registry cleanup not done:** the registry container runs without
   `REGISTRY_STORAGE_DELETE_ENABLED`; enabling it means recreating the container (and a
   `registry garbage-collect` to actually free space). Images stay in the registry.
-- Tests (220 + 10 on k3s): gate unit tests, retry counts, cancel queued / running / in DEPLOY /
-  not stopping in time / finished → 409, shutdown leaves queued builds QUEUED, delete busy → 409
+- Tests (220 + 10 on k3s; 224 with the DEPLOY refusal): gate unit tests, retry counts, cancel
+  queued / running / in DEPLOY → 409 and the build succeeds / just before DEPLOY → DEPLOY never
+  starts / not stopping in time / finished → 409, shutdown leaves queued builds QUEUED, delete busy → 409
   without touching k3s, delete with k3s down → 503 keeps the app, log files removed;
   `KubeDeployerTest.cleanerDeletesOnlyTheAppsObjects` (other app keeps serving, repeatable).
 - Checked against the running backend: cancel in BUILD answered in 27 ms with no `docker build`
@@ -331,6 +340,16 @@ opens. Tested over real HTTP.
 `scripts/api-e2e-test.sh`: register → deploy → follow SSE log → curl `<app>.localhost`,
 refusing to run if the internet is reachable (like `offline-build-test.sh`); run once with
 `ALLOW_ONLINE=1`, then with the cable unplugged.
+
+---
+
+## Later (after stage 10)
+
+- **Enable registry deletes + image cleanup.** Recreate the `registry` container with
+  `REGISTRY_STORAGE_DELETE_ENABLED=true`; on app delete, delete its manifests from the registry
+  (`DELETE /v2/<name>/manifests/<digest>`), then run `registry garbage-collect` to free the space.
+  Optionally keep only the last N images per app. Today images stay in the registry (stage 9).
+- Schema migrations with Flyway instead of `ddl-auto=update`.
 
 ---
 
@@ -410,7 +429,7 @@ refusing to run if the internet is reachable (like `offline-build-test.sh`); run
 
 ```bash
 cd ~/minipaas/backend
-mvn clean verify                                   # unit + Spring tests (220), no Docker/k3s needed
+mvn clean verify                                   # unit + Spring tests (224), no Docker/k3s needed
 mvn verify -Dtest.excludedGroups= -Dgroups=docker  # DockerPipelineTest: real clone/warm/build/push
 mvn verify -Dtest.excludedGroups= -Dgroups=k8s     # KubeDeployerTest + RuntimeAndLogsK8sTest on k3s (10, ~1.5 min)
 java -jar target/minipaas-backend-0.1.0-SNAPSHOT.jar

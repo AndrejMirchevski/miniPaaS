@@ -20,6 +20,7 @@ import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import org.junit.jupiter.api.AfterEach;
@@ -391,14 +392,52 @@ class BuildFlowTest {
     }
 
     @Test
-    void cancelDuringDeployNotesThatTheDeploymentWasApplied() throws Exception {
-        script = (ctx, onStep) -> blockUntilReleased(onStep, BuildStep.DEPLOY);
+    void cancelOnceDeployHasStartedIs409AndTheBuildGoesOn() throws Exception {
+        AtomicBoolean interrupted = new AtomicBoolean();
+        script = (ctx, onStep) -> {
+            onStep.stepStarted(BuildStep.DEPLOY);
+            try {
+                assertThat(release.await(10, TimeUnit.SECONDS)).isTrue();
+            } catch (InterruptedException e) {
+                interrupted.set(true);
+                throw e;
+            }
+        };
         long id = deploy("demo");
         await().atMost(Duration.ofSeconds(10)).until(() -> builds.findById(id).orElseThrow().getStep() == BuildStep.DEPLOY);
 
-        mvc.perform(post("/api/builds/" + id + "/cancel")).andExpect(jsonPath("$.status").value("CANCELLED"));
-        mvc.perform(get("/api/builds/" + id + "/log"))
-                .andExpect(content().string(org.hamcrest.Matchers.containsString("already applied to k3s")));
+        mvc.perform(post("/api/builds/" + id + "/cancel"))
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.detail").value("Build " + id + " can no longer be cancelled: the DEPLOY step "
+                        + "has started and k3s is rolling out the new version. Wait for the build to finish."));
+        assertThat(statusOf(id)).isEqualTo(BuildStatus.RUNNING);
+
+        release.countDown();
+        awaitStatus(id, BuildStatus.SUCCEEDED);
+        assertThat(interrupted).isFalse();
+    }
+
+    @Test
+    void cancelThatArrivesJustBeforeDeployKeepsDeployFromStarting() throws Exception {
+        AtomicBoolean deployRan = new AtomicBoolean();
+        script = (ctx, onStep) -> {
+            onStep.stepStarted(BuildStep.PUSH);
+            try { // PUSH finishes despite the interrupt, like a step that doesn't check it
+                release.await(10, TimeUnit.SECONDS);
+            } catch (InterruptedException e) {
+                // the cancel arrived; go on to DEPLOY, which must refuse to start
+            }
+            onStep.stepStarted(BuildStep.DEPLOY);
+            deployRan.set(true);
+        };
+        long id = deploy("demo");
+        await().atMost(Duration.ofSeconds(10)).until(() -> builds.findById(id).orElseThrow().getStep() == BuildStep.PUSH);
+
+        Build b = worker.cancel(id, Duration.ofSeconds(10));
+
+        assertThat(b.getStatus()).isEqualTo(BuildStatus.CANCELLED);
+        assertThat(b.getStep()).isEqualTo(BuildStep.PUSH);
+        assertThat(deployRan).isFalse();
     }
 
     @Test

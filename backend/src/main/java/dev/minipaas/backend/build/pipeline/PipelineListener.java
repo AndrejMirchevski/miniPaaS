@@ -6,8 +6,12 @@ import dev.minipaas.backend.build.BuildStep;
 @FunctionalInterface
 public interface PipelineListener {
 
-    /** Before the step runs. */
-    void stepStarted(BuildStep step);
+    /**
+     * Before the step runs.
+     *
+     * @throws InterruptedException the build was cancelled; the step must not start
+     */
+    void stepStarted(BuildStep step) throws InterruptedException;
 
     /** After the step succeeded; its results are in the {@link BuildContext}. */
     default void stepSucceeded(BuildStep step, BuildContext ctx) {
