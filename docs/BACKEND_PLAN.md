@@ -375,6 +375,7 @@ Results:
 
 ## Later (after stage 10)
 
+- **Dashboard**: plan in [DASHBOARD_PLAN.md](DASHBOARD_PLAN.md).
 - **Enable registry deletes + image cleanup.** Recreate the `registry` container with
   `REGISTRY_STORAGE_DELETE_ENABLED=true`; on app delete, delete its manifests from the registry
   (`DELETE /v2/<name>/manifests/<digest>`), then run `registry garbage-collect` to free the space.
