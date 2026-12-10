@@ -1,0 +1,131 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>MiniPaaS — App</title>
+  <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/css/app.css">
+  <script>if (localStorage.getItem("minipaas.large") === "1") document.documentElement.classList.add("large");</script>
+  <script type="module" src="/js/app.js"></script>
+</head>
+<body>
+  <header class="topbar">
+    <a class="brand" href="/"><img src="/favicon.svg" alt="">MiniPaaS</a>
+    <nav>
+      <a href="/">Apps</a>
+      <a href="/new.html">New app</a>
+    </nav>
+    <span class="spacer"></span>
+    <button class="btn btn-ghost btn-sm" id="text-size" type="button" title="Larger text (projector)" aria-pressed="false">A+</button>
+  </header>
+
+  <main>
+    <div id="banners" aria-live="polite"></div>
+
+    <div id="page">
+      <div class="loading">Loading app…</div>
+    </div>
+
+    <template id="app-page">
+      <div class="page-head app-head">
+        <div class="app-title">
+          <a class="back" href="/">← Apps</a>
+          <div class="title-row">
+            <h1 id="app-name"></h1>
+            <span id="app-badge"></span>
+          </div>
+          <div class="app-meta">
+            <span id="app-url"></span>
+            <span class="meta-item" id="app-git"></span>
+          </div>
+        </div>
+        <div class="actions">
+          <button class="btn btn-primary" id="deploy" type="button">Deploy</button>
+          <button class="btn btn-danger" id="delete" type="button">Delete</button>
+        </div>
+      </div>
+
+      <div id="notices"></div>
+
+      <div class="app-grid">
+        <div class="app-main">
+          <!-- build log -->
+          <section class="card panel live" id="build-panel" aria-labelledby="build-title">
+            <div class="panel-head">
+              <h2 id="build-title">Build</h2>
+              <span class="panel-status" id="build-status"></span>
+              <span class="spacer"></span>
+              <a class="btn btn-ghost btn-sm" id="raw-log" target="_blank" rel="noopener" hidden>Raw log ↗</a>
+              <button class="btn btn-danger btn-sm" id="cancel" type="button" hidden>Cancel build</button>
+            </div>
+            <ol class="stepper" id="stepper" aria-label="Build steps"></ol>
+            <div id="build-result"></div>
+            <div id="build-log"></div>
+          </section>
+
+          <!-- app (pod) log -->
+          <section class="card panel live" id="pod-panel" aria-labelledby="pod-title">
+            <div class="panel-head">
+              <h2 id="pod-title">App logs</h2>
+              <span class="panel-status" id="pod-status"></span>
+            </div>
+            <div class="log-controls">
+              <label class="inline-field">Lines
+                <select id="tail">
+                  <option value="100">100</option>
+                  <option value="200" selected>200</option>
+                  <option value="1000">1000</option>
+                </select>
+              </label>
+              <label class="check check-sm">
+                <input id="previous" type="checkbox">
+                <span>Previous container (after a crash)</span>
+              </label>
+              <span class="spacer"></span>
+              <label class="switch">
+                <input id="follow" type="checkbox" role="switch">
+                <span class="switch-track" aria-hidden="true"></span>
+                <span>Follow</span>
+              </label>
+              <button class="btn btn-sm" id="pod-refresh" type="button">Refresh</button>
+            </div>
+            <div id="pod-log"></div>
+          </section>
+        </div>
+
+        <aside class="app-side">
+          <section class="card panel live" id="runtime-panel" aria-labelledby="runtime-title">
+            <div class="panel-head"><h2 id="runtime-title">Runtime</h2></div>
+            <div id="runtime"></div>
+          </section>
+
+          <section class="card panel live" id="history-panel" aria-labelledby="history-title">
+            <div class="panel-head"><h2 id="history-title">Builds</h2></div>
+            <div id="history"><div class="loading">Loading…</div></div>
+          </section>
+        </aside>
+      </div>
+    </template>
+
+    <dialog id="delete-dialog" aria-labelledby="delete-title">
+      <form method="dialog" id="delete-form">
+        <h2 id="delete-title">Delete app</h2>
+        <p>This deletes the Deployment, Service, Ingress, all builds and logs of
+          <strong id="delete-name"></strong>. It can't be undone.</p>
+        <div class="field">
+          <label for="delete-confirm">Type <code id="delete-name-2"></code> to confirm</label>
+          <input id="delete-confirm" type="text" autocomplete="off" autocapitalize="off" spellcheck="false">
+        </div>
+        <div id="delete-error"></div>
+        <div class="form-actions">
+          <button class="btn btn-ghost" value="cancel" type="button" id="delete-cancel">Cancel</button>
+          <button class="btn btn-danger-solid" id="delete-ok" type="submit" disabled>Delete app</button>
+        </div>
+      </form>
+    </dialog>
+  </main>
+
+  <div id="toasts" aria-live="polite"></div>
+</body>
+</html>

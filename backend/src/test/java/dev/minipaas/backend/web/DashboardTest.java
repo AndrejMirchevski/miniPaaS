@@ -69,6 +69,10 @@ class DashboardTest {
             "/js/apps.js, text/javascript",
             "/new.html, text/html",
             "/js/new-app.js, text/javascript",
+            "/app.html, text/html",
+            "/js/app.js, text/javascript",
+            "/js/logpanel.js, text/javascript",
+            "/js/stream.js, text/javascript",
             "/favicon.svg, image/svg+xml",
     })
     void assetsAreServedWithTheRightType(String path, String type) throws Exception {
