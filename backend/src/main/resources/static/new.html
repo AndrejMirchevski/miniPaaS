@@ -1,0 +1,93 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>MiniPaaS — New app</title>
+  <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/css/app.css">
+  <script>if (localStorage.getItem("minipaas.large") === "1") document.documentElement.classList.add("large");</script>
+  <script type="module" src="/js/new-app.js"></script>
+</head>
+<body>
+  <header class="topbar">
+    <a class="brand" href="/"><img src="/favicon.svg" alt="">MiniPaaS</a>
+    <nav>
+      <a href="/">Apps</a>
+      <a href="/new.html" aria-current="page">New app</a>
+    </nav>
+    <span class="spacer"></span>
+    <button class="btn btn-ghost btn-sm" id="text-size" type="button" title="Larger text (projector)" aria-pressed="false">A+</button>
+  </header>
+
+  <main class="narrow">
+    <div id="banners" aria-live="polite"></div>
+
+    <div class="page-head">
+      <div>
+        <a class="back" href="/">← Apps</a>
+        <h1>New app</h1>
+        <div class="sub">MiniPaaS clones the repository, builds a container image and runs it on k3s.</div>
+      </div>
+    </div>
+
+    <form id="new-app" class="card form" novalidate>
+      <div class="field" data-field="name">
+        <label for="name">Name</label>
+        <input id="name" name="name" type="text" required autofocus autocomplete="off"
+               autocapitalize="off" spellcheck="false" maxlength="64" placeholder="my-app"
+               aria-describedby="name-help name-error">
+        <div class="help" id="name-help">
+          Lowercase letters, digits and “-”, up to 32 characters.
+          URL: <span class="url-preview" id="url-preview">http://<em>name</em>.localhost</span>
+        </div>
+        <div class="error" id="name-error" role="alert"></div>
+      </div>
+
+      <div class="field" data-field="gitUrl">
+        <label for="gitUrl">Git repository URL</label>
+        <input id="gitUrl" name="gitUrl" type="text" required autocomplete="off" autocapitalize="off"
+               spellcheck="false" list="git-urls" placeholder="https://github.com/owner/repo.git  or  file:///path/to/repo"
+               aria-describedby="gitUrl-help gitUrl-error">
+        <datalist id="git-urls"></datalist>
+        <div class="help" id="gitUrl-help">
+          <code>https://…</code> or a local repository as <code>file:///absolute/path</code>. The committed state is built.
+        </div>
+        <div class="error" id="gitUrl-error" role="alert"></div>
+      </div>
+
+      <div class="field-row">
+        <div class="field" data-field="subfolder">
+          <label for="subfolder">Subfolder <span class="optional">optional</span></label>
+          <input id="subfolder" name="subfolder" type="text" autocomplete="off" autocapitalize="off"
+                 spellcheck="false" placeholder="." aria-describedby="subfolder-help subfolder-error">
+          <div class="help" id="subfolder-help">Folder with the <code>Dockerfile</code> or <code>pom.xml</code>; empty = repository root.</div>
+          <div class="error" id="subfolder-error" role="alert"></div>
+        </div>
+
+        <div class="field field-port" data-field="port">
+          <label for="port">Port <span class="optional">optional</span></label>
+          <input id="port" name="port" type="text" inputmode="numeric" autocomplete="off" placeholder="8080"
+                 aria-describedby="port-help port-error">
+          <div class="help" id="port-help">The port the app listens on.</div>
+          <div class="error" id="port-error" role="alert"></div>
+        </div>
+      </div>
+
+      <label class="check">
+        <input id="deploy" type="checkbox" checked>
+        <span>Deploy right away</span>
+      </label>
+
+      <div id="form-errors"></div>
+
+      <div class="form-actions">
+        <a class="btn btn-ghost" href="/">Cancel</a>
+        <button class="btn btn-primary" id="submit" type="submit">Create app</button>
+      </div>
+    </form>
+  </main>
+
+  <div id="toasts" aria-live="polite"></div>
+</body>
+</html>

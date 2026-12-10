@@ -40,11 +40,21 @@ public class AppValidator {
         String name = checkName(request.name(), errors);
         String gitUrl = checkGitUrl(request.gitUrl(), errors);
         String subfolder = checkSubfolder(request.subfolder(), errors);
-        int port = request.port() == null ? DEFAULT_PORT : request.port();
+        int port = checkPort(request.port(), errors);
         if (!errors.isEmpty()) {
             throw new InvalidAppException(errors);
         }
         return new ValidApp(name, gitUrl, subfolder, port);
+    }
+
+    private static int checkPort(Integer raw, Map<String, String> errors) {
+        if (raw == null) {
+            return DEFAULT_PORT;
+        }
+        if (raw < 1 || raw > 65535) {
+            errors.put("port", "must be between 1 and 65535");
+        }
+        return raw;
     }
 
     private String checkName(String raw, Map<String, String> errors) {

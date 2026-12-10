@@ -102,6 +102,23 @@ class AppValidatorTest {
         assertThat(validator.validate(new CreateAppRequest("demo", URL, null, 3000)).port()).isEqualTo(3000);
     }
 
+    @ParameterizedTest
+    @ValueSource(ints = { 0, -1, 65536, 70000 })
+    void rejectsPortsOutOfRange(int port) {
+        assertThatThrownBy(() -> validator.validate(new CreateAppRequest("demo", URL, null, port)))
+                .isInstanceOf(InvalidAppException.class)
+                .extracting(e -> ((InvalidAppException) e).errors())
+                .satisfies(errors -> assertThat(errors).containsEntry("port", "must be between 1 and 65535"));
+    }
+
+    @Test
+    void reportsBadPortTogetherWithTheOtherFields() {
+        assertThatThrownBy(() -> validator.validate(new CreateAppRequest("Bad_Name", "ftp://x/y", "../up", 70000)))
+                .isInstanceOf(InvalidAppException.class)
+                .extracting(e -> ((InvalidAppException) e).errors().keySet())
+                .satisfies(keys -> assertThat(keys).containsExactly("name", "gitUrl", "subfolder", "port"));
+    }
+
     @Test
     void reportsAllInvalidFieldsAtOnce() {
         assertThatThrownBy(() -> valid("Bad_Name", "ftp://x/y", "../up"))

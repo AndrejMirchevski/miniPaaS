@@ -306,6 +306,61 @@ main {
 
 .loading { padding: 3rem; text-align: center; color: var(--muted); }
 
+/* ---------- forms ---------- */
+
+main.narrow { max-width: 820px; }
+
+.back { display: inline-block; color: var(--muted); font-size: 0.9rem; margin-bottom: 0.4rem; }
+.back:hover { color: var(--text); text-decoration: none; }
+
+.form { padding: 1.75rem; display: flex; flex-direction: column; gap: 1.4rem; }
+
+.field { display: flex; flex-direction: column; gap: 0.4rem; min-width: 0; }
+.field label { font-weight: 600; font-size: 0.95rem; }
+.field .optional { color: var(--faint); font-weight: 400; font-size: 0.8rem; margin-left: 0.3rem; }
+
+.field input {
+  width: 100%;
+  padding: 0.65rem 0.85rem;
+  background: var(--bg);
+  color: var(--text);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-sm);
+  font-family: var(--mono);
+  font-size: 1rem;
+  transition: border-color 0.15s, box-shadow 0.15s;
+}
+.field input::placeholder { color: var(--faint); }
+.field input:hover { border-color: #4a4a4a; }
+.field input:focus { outline: none; border-color: var(--blue); box-shadow: 0 0 0 3px var(--blue-soft); }
+
+.field .help { color: var(--muted); font-size: 0.85rem; }
+.field .help code { color: var(--text); }
+.url-preview { font-family: var(--mono); color: var(--text); overflow-wrap: anywhere; }
+.url-preview em { color: var(--faint); }
+.url-preview strong { color: #60a5fa; font-weight: 600; }
+
+.field .error { color: var(--red); font-size: 0.9rem; font-weight: 500; }
+.field .error:empty { display: none; }
+.field .error::before { content: "✕ "; }
+.field.invalid input { border-color: var(--red); }
+.field.invalid input:focus { box-shadow: 0 0 0 3px var(--red-soft); }
+
+.field-row { display: grid; grid-template-columns: 1fr 11rem; gap: 1.2rem; }
+
+.check { display: inline-flex; align-items: center; gap: 0.6rem; cursor: pointer; font-size: 0.95rem; }
+.check input { width: 1.15rem; height: 1.15rem; accent-color: var(--blue); }
+
+#form-errors:empty { display: none; }
+
+.form-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 0.75rem;
+  padding-top: 1.2rem;
+  border-top: 1px solid var(--border);
+}
+
 /* ---------- responsive ---------- */
 
 @media (max-width: 760px) {
@@ -314,6 +369,8 @@ main {
   .topbar { padding: 0.6rem 1rem; }
   .topbar nav { margin-left: 0; }
   main { padding: 1.25rem 1rem 3rem; }
+  .form { padding: 1.25rem; }
+  .field-row { grid-template-columns: 1fr; }
 
   .apps-table thead { display: none; }
   .apps-table, .apps-table tbody, .apps-table tr, .apps-table td { display: block; width: 100%; }

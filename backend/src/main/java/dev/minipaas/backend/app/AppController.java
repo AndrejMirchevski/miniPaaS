@@ -5,7 +5,6 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 
-import jakarta.validation.Valid;
 
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
@@ -56,7 +55,7 @@ public class AppController {
     }
 
     @PostMapping
-    public ResponseEntity<AppResponse> register(@Valid @RequestBody CreateAppRequest request) {
+    public ResponseEntity<AppResponse> register(@RequestBody CreateAppRequest request) {
         App app = service.register(request);
         // brand new: nothing deployed under this name (a delete removes the k8s objects first)
         return ResponseEntity.created(URI.create("/api/apps/" + app.getName()))

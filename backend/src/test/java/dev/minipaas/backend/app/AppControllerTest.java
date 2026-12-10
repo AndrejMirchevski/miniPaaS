@@ -255,12 +255,14 @@ class AppControllerTest {
 
     @Test
     void missingFieldsAndBadPortAre400() throws Exception {
+        // all fields in one answer: a bad port must not hide the other errors (dashboard form)
         register("""
-                {"name": "", "port": 70000}""")
+                {"name": "", "subfolder": "../x", "port": 70000}""")
                 .andExpect(status().isBadRequest())
                 .andExpect(jsonPath("$.errors.name").exists())
                 .andExpect(jsonPath("$.errors.gitUrl").exists())
-                .andExpect(jsonPath("$.errors.port").exists());
+                .andExpect(jsonPath("$.errors.subfolder").exists())
+                .andExpect(jsonPath("$.errors.port").value("must be between 1 and 65535"));
     }
 
     @Test
