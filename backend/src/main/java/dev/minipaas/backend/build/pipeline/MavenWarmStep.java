@@ -52,7 +52,11 @@ public class MavenWarmStep implements PipelineStep {
             ctx.info("No pom.xml: skipping the Maven cache warm-up");
             return;
         }
-        if (!connectivity.isOnline()) {
+        boolean online = connectivity.isOnline(); // ≤ 2 s, DNS included
+        if (Thread.interrupted()) {
+            throw new InterruptedException("build cancelled");
+        }
+        if (!online) {
             ctx.info("Offline: skipping the Maven cache warm-up, using cached dependencies from " + props.m2Repo());
             return;
         }

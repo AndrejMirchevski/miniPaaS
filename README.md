@@ -58,6 +58,7 @@ scripts/
   fast-network-online.sh      sudo: network-online.target in ≤10 s when offline (for Docker)
   warm-m2.sh                  download an app's Maven deps into m2-repo/ (needs internet)
   offline-build-test.sh       end-to-end test: clone → build → push → deploy → curl
+  api-e2e-test.sh             end-to-end test of the backend API (register → deploy → … → delete)
 SETUP.md                      exact host setup, checks after reboot, troubleshooting, rollback
 m2-repo/  logs/               local only, git-ignored
 ```
@@ -117,6 +118,17 @@ before testing them: the script builds what is committed, like a real deploy.
 
 Last results (2026-12-04): online dry run **PASS in 22 s**; cable unplugged **PASS in 20 s**,
 0 Maven downloads.
+
+The same through the backend's API — register → deploy → SSE build log → status → curl →
+pod log → delete:
+
+```bash
+cd backend && mvn -q clean package -DskipTests && cd ..   # the script starts the jar if needed
+scripts/api-e2e-test.sh                      # cable unplugged
+ALLOW_ONLINE=1 scripts/api-e2e-test.sh       # dry run while online
+```
+
+Log: `logs/api-e2e-<timestamp>.log`. See docs/BACKEND_PLAN.md, stage 10.
 
 ## Offline gotchas
 

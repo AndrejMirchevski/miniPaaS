@@ -18,7 +18,7 @@ separately.
 | 7 | Kubernetes: manifests, apply, rollout wait, DEPLOY step | ✅ done |
 | 8 | App status from k3s + pod logs | ✅ done |
 | 9 | Delete app completely, cancel builds | ✅ done |
-| 10 | Offline API end-to-end test | ⏳ next |
+| 10 | Offline API end-to-end test | 🔄 online run passes; offline run pending |
 
 ---
 
@@ -44,8 +44,9 @@ separately.
    Commands are always argument lists, **never a shell**.
 3. **Scripts are reimplemented as Java steps, not called.** Per-step status, log streaming
    and cancellation; `warm-m2.sh` would clone a second time. The scripts stay as manual tools.
-4. **Maven warm-up only when online** (2 s TCP connect to `repo.maven.apache.org:443`).
-   Offline it is skipped with a log line and the build uses the cache.
+4. **Maven warm-up only when online**: DNS lookup + TCP connect to `repo.maven.apache.org:443`
+   with a **hard 2 s deadline, DNS included** (`ConnectivityCheck`). Offline it is skipped with a
+   log line and the build uses the cache.
 5. **Kubernetes:** namespace `minipaas`; labels `app.kubernetes.io/managed-by=minipaas`,
    `minipaas.dev/app=<name>`; fabric8 `serverSideApply()` (one call for create and update);
    rollout wait with an `observedGeneration` check; TCP readiness probe on the app port;
@@ -336,10 +337,39 @@ opens. Tested over real HTTP.
   shut down gracefully); `hello` untouched; SIGTERM during BUILD → stopped in 0.46 s, build
   CANCELLED, queued build resumed and SUCCEEDED after the restart.
 
-### Stage 10 — Offline API end-to-end test
-`scripts/api-e2e-test.sh`: register → deploy → follow SSE log → curl `<app>.localhost`,
-refusing to run if the internet is reachable (like `offline-build-test.sh`); run once with
-`ALLOW_ONLINE=1`, then with the cable unplugged.
+### Stage 10 — Offline API end-to-end test 🔄
+`scripts/api-e2e-test.sh` drives the backend only through its API (plus `curl` / `kubectl` to check
+the result). Log: `logs/api-e2e-<timestamp>.log`.
+
+0. Network check: refuses to run if the internet is reachable (`ALLOW_ONLINE=1` for a dry run);
+   jq required.
+1. Uses the backend on `127.0.0.1:8080`, or starts `backend/target/*.jar` (log
+   `logs/api-e2e-backend-<ts>.log`) and stops it again by PID at the end.
+2. **Fresh commit** (default, `FRESH=0` to skip): clones `REPO` to a temp dir and commits a timestamp
+   file into the app's `src/main/resources`. Without it, Docker's layer cache reused the
+   `mvn package` layer (source unchanged) and the test never ran Maven; now it must, from `m2-repo`.
+3. Register `apitest` (any leftover from an aborted run is deleted first) → 201.
+4. Deploy → 202 + build id.
+5. Follow `/api/builds/{id}/logs` (SSE) until `end`; requires SUCCEEDED, Maven `BUILD SUCCESS` inside
+   `docker build`, and offline: "Offline: skipping the Maven cache warm-up". Counts Maven downloads.
+6. App status `RUNNING` (runtime 1/1 ready). 7. `curl http://apitest.localhost` answers the demo page.
+8. Pod log tail with `X-Minipaas-Pod`. 9. Cancel of the finished build → 409.
+10. Delete → 204, then API 404, no Deployment/Service/Ingress left, the host answers Traefik's 404
+    (`KEEP=1` skips the delete).
+
+Overrides: `APP`, `REPO`, `SUBDIR`, `EXPECT` (text the app must answer).
+
+Results:
+- Online dry run (2026-12-10): **PASS in 22 s** (backend started by the script, ~6 s), build ~14 s
+  with Maven running in `docker build`, 0 downloads; refuses to run without `ALLOW_ONLINE=1`.
+- Offline, first run (2026-12-10): **PASS in 155 s**, but WARM took **130.1 s** although it
+  skipped the warm-up: the connectivity check's DNS lookup hung (see findings). Fixed:
+  `ConnectivityCheck` runs lookup + connect on a virtual thread and the caller waits at most 2 s;
+  the connect gets only what the lookup left. A cancel during the check now stops WARM at once
+  (no misleading "Offline" line). 7 tests (`ConnectivityCheckTest`: hanging lookup with the real
+  budget → false in ~2.0 s, connect that ignores its timeout, lookup that uses up the budget never
+  connects, real connect / refused, interrupt); 231 in total. Online dry run after the fix: PASS in 24 s.
+- Offline, after the fix: pending.
 
 ---
 
@@ -354,6 +384,12 @@ refusing to run if the internet is reachable (like `offline-build-test.sh`); run
 ---
 
 ## Findings and gotchas
+
+- **Offline, Java's DNS lookup can hang for minutes.** `new InetSocketAddress(host, port)` resolves
+  with no timeout; the 2 s `connect` timeout only starts after it. With the cable unplugged,
+  systemd-resolved kept retrying its servers (the `minipaas0` fallback route drops the packets) and
+  the lookup took ~130 s. The old comment ("offline, a DNS lookup fails immediately") was true only
+  without a default route. Any lookup that must be quick needs its own deadline.
 
 - **fabric8 retries ~20 s by default.** With k3s down, each request was retried 10 times with
   exponential backoff: the app list took 19 s. Now 1 retry + 3 s connect timeout → ~0.1 s for reads;
@@ -399,6 +435,9 @@ refusing to run if the internet is reachable (like `offline-build-test.sh`); run
   the container leaves it in state `created` (`--rm` never applies): the step runs
   `docker rm -f minipaas-warm-<id>` and sweeps `created`/`exited` warm-up containers before
   each warm-up.
+- **Docker's layer cache can hide Maven.** Redeploying unchanged source gives `CACHED` for the
+  `mvn package` layer: the build succeeds without Maven running, so it proves nothing about offline
+  dependencies. `api-e2e-test.sh` therefore builds a copy with a fresh commit.
 - **Builds use committed code.** The pipeline clones the repo, so uncommitted changes (e.g.
   to `demo-app/`) are not built. Same for `scripts/offline-build-test.sh`.
 - **Maven 3.10 needs a writable repo** even when only reading (lock files). The Dockerfile
